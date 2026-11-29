@@ -1,0 +1,40 @@
+Client:       Podman Engine
+Version:      4.9.3
+API Version:  4.9.3
+Go Version:   go1.22.2
+Built:        Thu Jan  1 01:00:00 1970
+OS/Arch:      linux/amd64
+rootless=true cgroup=v2 manager=systemd kernel=6.6.87.2-microsoft-standard-WSL2
+JAR sha256: 75a651ed8926cedce3f5c0980d9572742c7fa24b9b658840e865881991d857a8
+Seccomp-Basis sha256: cc374cf23846ce1f62f4dc807a8e2b8673c783c6f56cb475467621035d281e6c
+Probe: docker.io/library/busybox@sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4
+Python-Basis: docker.io/library/python@sha256:1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d
+Bridge: sha256:609446098c8c0ef65f84c7c93a9c92a33ab6b90f7fa444d8c3df08015ca941de 6612e39311bd37c9fad027d8c38714ccfbe1bba5c43f3eabf9b007c2487ad5b0
+Startdienst: effektive Cgroup- und Dateigrößenprüfung vor Öffnung des Unix-Sockets bestanden
+B13 PASS: fehlendes, falsches, zu kurzes Token und Startdienst-Schlüssel: HTTP 401, 0 Starts
+B5 PASS: ansonsten gültige Deklaration mit Netzfeld auf beiden Ebenen abgelehnt, kein Listener, 0 Starts
+B18/B19 PASS: unbekannter Server, zusätzliche Startfelder und fehlende/fremde Schlüssel: EOF, 0 Starts
+  Verbindungsfehler: {"Bridge Loopback": 38, "Bridge IP": 38, "Keplura": 38, "Datenbank": 38, "Gateway": 38, "host.docker.internal": -3, "Metadaten": 38, "Internet": 38}
+B1/B2/B3/B4/B9 PASS: Schlüsselpfade und Eltern-/proc unzugänglich, UID 65534 trotz setuid-Bit, NoNewPrivs=1, CapEff=0, DNS gesperrt
+B10/B17/B18 PASS: /work schreibbar, Root read-only, nur erlaubte Bridge-Binds, feste Worker-Argumente
+  Worker-Image: localhost/tu06c-173a2cd4@sha256:61929b9a60c70f49d4de35c2891cacc1cc9a4d7477fe6c63ead8ed47d36ec5b1, Seccomp=2, Netzwerk=none, Cgroups={"memory.max": "268435456", "memory.swap.max": "0", "pids.max": "64", "cpu.max": "100000 100000"}
+B6 PASS: gleichzeitige Sitzungen, unterschiedliche PID-Namespaces, kein Zugriff auf Datei oder PID, SIGTERM=ESRCH
+B14 PASS: fehlender/fremder Besitznachweis, falscher Server, unbekannte und geschlossene ID: HTTP 404, 0 Starts
+B7 PASS: frische Sitzung sieht Marker der beendeten Sitzung nicht
+B12 PASS: Sonderzeichen und Zeilenumbruch unverändert als JSON-RPC, argv und Umgebung unverändert
+B16 PASS (Transport): synthetischer Besitznachweis und beide Schlüssel aus Antworten entfernt, HTTP 502 leer
+B11 PASS: je Server 2, global 3; beide Überläufe HTTP 503, 0 weitere Starts, Kontrolle antwortet
+  pids: 63
+  memory: oom_kill
+  disk: 8388608
+  invalid: HTTP 502 leer nach 1.18 s, Worker entfernt
+  mismatched: HTTP 502 leer nach 1.14 s, Worker entfernt
+  output: HTTP 502 leer nach 1.48 s, Worker entfernt
+  hang: HTTP 502 leer nach 13.13 s, Worker entfernt
+B8/B11/B15 PASS: begrenzte Prüflasten, kaputtes JSON, falsche ID, 16 MiB Ausgabe und 12-s-Aufrufabbruch
+B8 PASS: Container mit doppelt geforktem Daemon nach DELETE entfernt
+B8 PASS: Container mit doppelt geforktem Daemon nach Sitzungsfrist entfernt (59.76 s)
+B8 PASS: SIGKILL des Startdienstes, eigener verwaister Worker beim Neustart entfernt, fremder Worker antwortet
+B19 PASS: stdio-Rundlauf, fremde Verbindung ohne Nutzdaten, Größenlimit und Frist (12.00 s)
+server-filesystem PASS: initialize (2025-06-18), notifications/initialized, tools/list, list_directory(/work), DELETE unter unverändertem Seccomp-Profil; Image localhost/tu06c-filesystem@sha256:575f64aa8eb9d149471a149fb478b185e0be91d1bbb95e377b05832b0ec71089
+B16/B19 PASS: Bridge- und Startdienst-Logs leer, keine Testschlüssel
