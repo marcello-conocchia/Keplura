@@ -355,3 +355,83 @@ Java-Klasse starten (nicht im Java-Source-Launcher, dessen eigener Classloader
 den paketinternen Store-Konstruktor nicht verwenden kann). Zugangsdaten kommen
 aus der lokalen ENV-Datei; Argumente sind nur Organisations-, Arbeitsbereichs-
 und Wissensbasis-ID aus dem Qualitätsprotokoll. Das Werkzeug schreibt keine Daten.
+
+## Isolierte MCP-stdio-Bridge
+
+Das optionale Compose-Profil `mcp-stdio` verbindet Keplura über HTTPS mit
+der Bridge. Die Runtime für die Worker läuft getrennt vom Compose-Daemon.
+
+1. Ein dediziertes Linux-Dienstkonto für den Startdienst einrichten. Das
+   Konto braucht Rootless-Podman, eigene Sub-UIDs und Sub-GIDs sowie Cgroup-v2-
+   Delegation für CPU, Speicher und PID-Limits. Das Konto erhält weder
+   Haupt-Daemon-Zugang noch Keplura-Datenbank- oder Provider-Zugangsdaten.
+   Den Startdienst als User-Service mit lokaler Podman-Runtime betreiben.
+   Für einen dauerhaft aktiven User-Service den Betrieb des User-Managers
+   nach Abmeldung am Host entsprechend einrichten.
+2. `deploy/mcp-stdio/workers.example.json` als Vorlage für
+   `/etc/keplura-stdio/workers.json` verwenden. Probe und Worker als
+   geprüfte Images mit vollständigem Digest unter dem Dienstkonto
+   vorinstallieren. Die Probe benötigt eine BusyBox-Shell mit `ulimit -f`
+   in 512-Byte-Blöcken und liest die effektiven Cgroup-Limits.
+   Der Startdienst verweigert bei abweichenden Werten seinen Start. Ein
+   Worker-Image enthält das deklarierte Programm und sein Arbeitsverzeichnis
+   `/work`. Der Worker ist netzlos und hat keine Host-Mounts.
+   In `environment` dürfen keine Geheimnisse stehen. Podman erhält diese
+   Werte als Argumente, die in der Prozessliste des Hosts sichtbar sind.
+3. Ein gemeinsames Verzeichnis für den Unix-Socket anlegen
+   (`/run/keplura-stdio` bzw. `KEPLURA_STDIO_SOCKET_DIR`). Eigentümer
+   ist das Startdienstkonto. Die Bridge benötigt über eine eigene gemeinsame
+   Gruppe nur Zugriff auf den Socket, keine Schreibrechte im Verzeichnis.
+   Beispiel für das Verzeichnis ist Modus `2750`, für den Socket setzt der
+   Dienst `0660`. Das Host-Verzeichnis bei jedem Neustart anlegen.
+   `KEPLURA_STDIO_SHARED_GID` ist die numerische GID dieser Gruppe.
+4. Zwei unabhängige zufällige Schlüssel mit je mindestens 32 druckbaren
+   ASCII-Zeichen bereitstellen. Der Startdienst liest `runner.key` aus
+   `/etc/keplura-stdio/runner.key` oder aus
+   `KEPLURA_STDIO_RUNNER_KEY_FILE`. In das eigene Bridge-Secrets-Verzeichnis
+   (`/etc/keplura-stdio/bridge` bzw. `KEPLURA_STDIO_BRIDGE_SECRETS_DIR`)
+   gehören eine Kopie von `runner.key`, das getrennte `bridge.key`,
+   `bridge.p12` und dessen Passwort in `tls.key`. Die Schlüsseldateien
+   sind nur für die jeweiligen Dienstkonten oder deren Gruppen lesbar
+   (Modus `0400` oder `0440`). Bridge-Secrets-Verzeichnis und Socket-
+   Verzeichnis sind die einzigen Bind-Mounts der Bridge. Beide sind read-only.
+5. Startdienst unter dem dedizierten Konto starten. Der Java-Startbefehl ist
+   `java -jar keplura-server.jar --mcp-stdio-worker-service`. Die Beispielunit
+   `deploy/mcp-stdio/worker.service` dokumentiert den Produktionsstart.
+   Danach aus `deploy/` mit der zusätzlichen Compose-Datei starten.
+
+   ```sh
+   docker compose --env-file .env.production -f compose.prod.yml -f compose.mcp-stdio.yml --profile mcp-stdio up -d server mcp-stdio-bridge
+   ```
+ Das Zertifikat im
+   PKCS#12-Store muss für `mcp-stdio-bridge` gültig und im Java-Truststore
+   von Keplura vertrauenswürdig sein. `KEPLURA_ADMIN_SSRF_ALLOW_CIDRS`
+   um den dedizierten Bridge-Subnetzbereich ergänzen, standardmäßig
+   `172.31.249.0/24`. Keine Bridge-Ports auf dem Host veröffentlichen.
+6. Unter **Administration → MCP-Server** die Adresse
+   `https://mcp-stdio-bridge:8090/mcp/<servername>` eintragen, **Isolierte
+   stdio-Bridge** auswählen und den Inhalt von `bridge.key` als
+   gemeinsamen Zugangsschlüssel hinterlegen. Die Freigabe und Risikoklasse
+   jedes Werkzeugs werden wie bei anderen MCP-Servern gesetzt.
+
+Die Bridge und der Startdienst tauschen begrenzte, sitzungsgebundene
+stdio-Frames über den Unix-Socket aus. Der Startdienst vermittelt die Daten
+über Podman an den Worker. Das Sitzungsende entfernt den Worker. Beim
+Neustart entfernt der Startdienst verwaiste Worker seiner Instanz, bevor er
+neue Verbindungen annimmt. Die globalen und serverbezogenen Obergrenzen für
+offene Worker-Sitzungen stehen in der Runtime-Deklaration. Je Werkzeugaufruf
+gilt eine Frist von 12 Sekunden. Bridge und Startdienst bearbeiten jeweils
+höchstens drei stdio-Aufrufe gleichzeitig. Diese feste Grenze beschränkt den
+Pufferbedarf für gleichzeitig verarbeitete Anfragen und Antworten unabhängig
+von der Anzahl offener Sitzungen.
+
+Für B10 und B17 `deploy/mcp-stdio/check-bridge-container.py <Container-ID>`
+auf die laufende Bridge anwenden. Der Test prüft Mounts und Umgebung per
+Runtime-Inspect und gibt keine Umgebungswerte aus.
+
+Die separate Worker-Probe ist auf Linux unter dem rootless Dienstkonto verfügbar.
+Dazu `KEPLURA_TEST_STDIO_PROBE_IMAGE` auf den Namen des vorinstallierten
+BusyBox-Images mit Digest setzen und im Server-Verzeichnis
+`mvn -Dtest=RootlessWorkerProbeTest test` ausführen. Der Test prüft den
+Limits-Check und zwei frische Worker-Container. Für die vollständige Abnahme
+gelten die Pflichttests in der TU-06c-Spezifikation.
