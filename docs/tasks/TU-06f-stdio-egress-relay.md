@@ -1,6 +1,6 @@
 # TU-06f — Netzfreigaben für stdio-Worker über ein Relay (B5)
 
-Status: **Entwurf zur Vorabprüfung.** Folgeaufgabe aus [TU-06c](TU-06c-isolated-stdio-bridge.md) (PO 28.11.2026: „B5 und das Relay kommen als eigene Klasse-A-Aufgabe danach“). PO 29.11.2026 im Chat: Start der Entwicklung, unabhängige Prüfung (Code + Security) durch getrennte Agenten, Rollen wieder getauscht. Hauptteil erst nach der Vorabprüfung und den PO-Entscheidungen unten.
+Status: **Entwurf zur Vorabprüfung.** Folgeaufgabe aus [TU-06c](TU-06c-isolated-stdio-bridge.md) (PO 28.11.2026: „B5 und das Relay kommen als eigene Klasse-A-Aufgabe danach“). PO 29.11.2026 im Chat: Start der Entwicklung, unabhängige Prüfung (Code + Security) durch getrennte Agenten, Rollen wieder getauscht. PO-Entscheidungen 1 und 2 am 29.11.2026 getroffen (je A, siehe unten). Hauptteil erst nach der Vorabprüfung.
 
 Klasse A: ausgehende Verbindungen aus fremdem Code (SSRF-Fläche), Prozessisolation, neue Deploy-Bestandteile.
 
@@ -36,6 +36,8 @@ Ein stdio-Worker aus TU-06c hat kein Netz. Manche Werkzeuge brauchen aber einen 
 - *TLS-Aufbruch im Relay:* Damit ließen sich Host-Header und Inhalte prüfen. Das bräuchte aber eine eigene CA im Worker, widerspricht Zertifikats-Pinning und macht das Relay zum Träger aller Klartexte. Siehe PO-Entscheidung 1.
 
 ## PO-Entscheidungen vor dem Hauptteil
+
+**Entschieden am 29.11.2026 im Chat („Ja, beide A“):** 1 = A, 2 = A.
 
 1. **Restrisiko Datenabfluss an ein freigegebenes Ziel.** Ein bösartiger Worker kann Daten, die er in seiner Sitzung sieht, an ein freigegebenes Ziel senden, etwa in ein fremdes Repository bei GitHub. Bei Diensten hinter gemeinsamen CDNs kann er unter Umständen auch einen anderen Host im TLS-Inneren ansprechen (Domain Fronting). Ohne TLS-Aufbruch lässt sich das technisch nicht verhindern.
    - **A (empfohlen):** Restrisiko akzeptieren und begrenzen: nur exakte Hosts, SNI-Pflicht, Byte- und Zeitgrenzen, Protokoll je Verbindung, Warnhinweis im Deployment-Handbuch, dass jede Freigabe dem Werkzeug Senden an diesen Dienst erlaubt.
@@ -75,13 +77,13 @@ Es gilt dieselbe Regel wie in TU-06c: Jede Zeile braucht mindestens einen Test, 
 
 - kein TLS-Aufbruch, keine Inhaltsprüfung (siehe PO-Entscheidung 1);
 - keine Wildcards, keine IP-Freigaben, kein Klartext-HTTP, kein UDP/QUIC;
-- keine Pflege der Freigaben in der Admin-Oberfläche (sofern PO-Entscheidung 2 = A);
+- keine Pflege der Freigaben in der Admin-Oberfläche (PO-Entscheidung 2 = A);
 - keine Netzfreigabe für andere Adapter, keine IP-Bindung für den MCP-HTTP-Client (eigene Folgeaufgabe);
 - kein Release/Deployment.
 
 ## Acceptance Criteria
 
-1. Die PO-Entscheidungen 1 und 2 sind getroffen und in dieser Spec vermerkt.
+1. Die PO-Entscheidungen 1 und 2 sind getroffen und in dieser Spec vermerkt (29.11.2026: je A).
 2. R1–R17 haben grüne Pflichttests. Die Container-Tests stehen mit Befehlen, Ausgaben, Image-Digests und Podman-Version unter `ci/evidence/<datum>-tu06f-container/`.
 3. B1–B4 und B6–B19 aus TU-06c sind für einen Worker mit Freigabe im Container erneut grün. Für einen Worker ohne Freigabe ist der TU-06c-Weg unverändert.
 4. Ein echter stdio-Server mit Netzbedarf erreicht im Container über das Relay genau seinen freigegebenen Dienst. Ein Testdienst genügt, wenn ein öffentlicher Dienst Zugangsdaten bräuchte.
