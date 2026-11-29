@@ -9,7 +9,8 @@ Asking the owner is the exception, not the rule.
 Tool Use ist das Arbeitsziel für die nächsten Tage: mindestens der dokumentierte
 Funktionsumfang von Open WebUI. Vor jeder nächsten Aufgabenwahl
 `docs/PROJECT_STATE.md` und `docs/TOOL_USE_PLAN.md` lesen. TU-01 bis TU-06 sind auf
-main (TU-06 mit PR #39, ohne TU-06c); nächste Aufgabe: `docs/tasks/TU-06c-isolated-stdio-bridge.md`
+main (TU-06 mit PR #39, TU-06c mit PR #43); nächste Aufgabe: Relay für stdio-Worker (B5),
+eigene Klasse-A-Aufgabe, Spezifikation folgt, danach TU-07
 (PO 27.11.2026: Implementierung und unabhängige Prüfung (Code + Security) durch getrennte Agenten).
 Genau eine Implementierung gleichzeitig.
 Die Reihenfolge ersetzt ältere allgemeine Folgeaufgaben, nicht offene
