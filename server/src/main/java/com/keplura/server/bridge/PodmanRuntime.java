@@ -133,7 +133,8 @@ final class PodmanRuntime {
     void stop(String instance, String session) throws IOException { remove(containerName(instance, session)); }
 
     private void remove(String name) throws IOException {
-        control.run(List.of("rm", "--force", "--ignore", name));
+        // A worker can ignore SIGTERM. Podman's default stop grace would consume the control timeout.
+        control.run(List.of("rm", "--force", "--time=0", "--ignore", name));
     }
 
     private static String containerName(String instance, String session) { return "keplura-" + instance + "-" + session; }

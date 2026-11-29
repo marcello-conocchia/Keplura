@@ -376,6 +376,8 @@ der Bridge. Die Runtime fÃ¼r die Worker lÃ¤uft getrennt vom Compose-Daemon.
    Der Startdienst verweigert bei abweichenden Werten seinen Start. Ein
    Worker-Image enthÃ¤lt das deklarierte Programm und sein Arbeitsverzeichnis
    `/work`. Der Worker ist netzlos und hat keine Host-Mounts.
+   In `environment` dürfen keine Geheimnisse stehen. Podman erhält diese
+   Werte als Argumente, die in der Prozessliste des Hosts sichtbar sind.
 3. Ein gemeinsames Verzeichnis fÃ¼r den Unix-Socket anlegen
    (`/run/keplura-stdio` bzw. `KEPLURA_STDIO_SOCKET_DIR`). EigentÃ¼mer
    ist das Startdienstkonto. Die Bridge benÃ¶tigt Ã¼ber eine eigene gemeinsame
@@ -416,8 +418,12 @@ Die Bridge und der Startdienst tauschen begrenzte, sitzungsgebundene
 stdio-Frames Ã¼ber den Unix-Socket aus. Der Startdienst vermittelt die Daten
 Ã¼ber Podman an den Worker. Das Sitzungsende entfernt den Worker. Beim
 Neustart entfernt der Startdienst verwaiste Worker seiner Instanz, bevor er
-neue Verbindungen annimmt. Die globalen und serverbezogenen Obergrenzen sind
-in der Runtime-Deklaration gesetzt.
+neue Verbindungen annimmt. Die globalen und serverbezogenen Obergrenzen für
+offene Worker-Sitzungen stehen in der Runtime-Deklaration. Je Werkzeugaufruf
+gilt eine Frist von 12 Sekunden. Bridge und Startdienst bearbeiten jeweils
+höchstens drei stdio-Aufrufe gleichzeitig. Diese feste Grenze beschränkt den
+Pufferbedarf für gleichzeitig verarbeitete Anfragen und Antworten unabhängig
+von der Anzahl offener Sitzungen.
 
 FÃ¼r B10 und B17 `deploy/mcp-stdio/check-bridge-container.py <Container-ID>`
 auf die laufende Bridge anwenden. Der Test prÃ¼ft Mounts und Umgebung per

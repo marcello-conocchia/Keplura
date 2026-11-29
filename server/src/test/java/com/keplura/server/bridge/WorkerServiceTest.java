@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -80,7 +82,7 @@ class WorkerServiceTest {
             service.prepare();
             assertThat(fixture.commands).contains(List.of("ps", "--all", "--filter",
                     "label=com.keplura.stdio.instance=fixture", "--format", "{{.ID}}"),
-                    List.of("rm", "--force", "--ignore", "abcd1234abcd"));
+                    List.of("rm", "--force", "--time=0", "--ignore", "abcd1234abcd"));
             assertThat(service.reserve("a", SLOT)).isTrue();
             String second = "b".repeat(32);
             assertThat(service.reserve("a", second)).isFalse();
@@ -104,8 +106,25 @@ class WorkerServiceTest {
             assertThatThrownBy(() -> service.authenticate(bytes(request.replace("\"a\"", "\"unknown\"")))).isInstanceOf(IOException.class);
             assertThat(fixture.commands).isEmpty();
         }
-        assertThatThrownBy(() -> WorkerConfig.parse(BridgeWire.JSON.readTree("{\"network\":\"forbidden\"}")))
-                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test void rejectsNetworkFieldsInOtherwiseValidDeclarations(@org.junit.jupiter.api.io.TempDir Path directory)
+            throws IOException {
+        var declaration = BridgeWire.JSON.createObjectNode().put("instance", "fixture").put("probeImage", IMAGE);
+        declaration.putObject("servers").putObject("a").put("image", IMAGE).put("program", "/bin/tool");
+        var file = directory.resolve("workers.json");
+        Files.write(file, BridgeWire.JSON.writeValueAsBytes(declaration));
+        assertThat(WorkerConfig.read(file).servers()).containsOnlyKeys("a");
+
+        var networkAtRoot = declaration.deepCopy().put("network", "example.test");
+        var networkOnWorker = declaration.deepCopy();
+        ((tools.jackson.databind.node.ObjectNode) networkOnWorker.path("servers").path("a"))
+                .putArray("network").add("example.test");
+        for (var invalid : List.of(networkAtRoot, networkOnWorker)) {
+            Files.write(file, BridgeWire.JSON.writeValueAsBytes(invalid));
+            assertThatThrownBy(() -> WorkerConfig.read(file))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessage("unknown field");
+        }
     }
 
     @Test void startUsesHardenedFixedArgvAndDigest() throws IOException {

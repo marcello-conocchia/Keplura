@@ -1,6 +1,8 @@
 package com.keplura.server.mcp;
 
+import com.keplura.server.admin.SecretCipher;
 import com.keplura.server.admin.SsrfGuard;
+import com.keplura.server.http.PinnedHttp;
 import com.keplura.server.tool.ToolAuditLog;
 import com.keplura.server.tool.ToolExecutionService;
 import org.junit.jupiter.api.AfterEach;
@@ -15,9 +17,15 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Review round 1 on PR #15: a tool whose input schema is invalid or not safely checkable must stay
@@ -147,5 +155,63 @@ class McpSchemaFailClosedTest {
         assertThat(turn.call("s" + id + "__t", "{\"x\":1.0}").invoked()).isTrue(); // 1.0 == 1 (JSON Schema equality)
         assertThat(turn.call("s" + id + "__t", "{\"x\":2}").invoked()).isFalse();
         assertThat(toolCalls).hasValue(1);
+    }
+
+    @Test void reflectedBridgeCredentialsStayOutOfModelCardsAndAudit() throws Exception {
+        String token = UUID.randomUUID().toString();
+        String session = "a".repeat(32);
+        var proof = new AtomicReference<String>();
+        var transport = mock(PinnedHttp.class);
+        when(transport.send(anyString(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            Map<String, String> headers = call.getArgument(2);
+            String currentProof = headers.get(McpClient.BRIDGE_PROOF_HEADER);
+            assertThat(currentProof).matches("[a-f0-9]{64}");
+            assertThat(headers.get("Authorization")).isEqualTo("Bearer " + token);
+            if ("DELETE".equals(call.getArgument(0))) {
+                assertThat(headers.get("Mcp-Session-Id")).isEqualTo(session);
+                assertThat(currentProof).isEqualTo(proof.get());
+                return new PinnedHttp.Response(204, Map.of(), new byte[0], false);
+            }
+            var request = json.readTree((byte[]) call.getArgument(3));
+            assertThat(request.toString()).doesNotContain(currentProof, token);
+            if (!request.has("id")) return new PinnedHttp.Response(202, Map.of(), new byte[0], false);
+            var response = json.createObjectNode().put("jsonrpc", "2.0");
+            response.set("id", request.path("id"));
+            var result = response.putObject("result");
+            if ("initialize".equals(request.path("method").asString())) {
+                result.put("protocolVersion", McpClient.PROTOCOL);
+            } else {
+                assertThat(request.path("method").asString()).isEqualTo("tools/call");
+                proof.set(currentProof);
+                result.putArray("content").addObject().put("type", "text").put("text", token + " " + currentProof);
+            }
+            return new PinnedHttp.Response(200, Map.of("mcp-session-id", session), json.writeValueAsBytes(response), false);
+        });
+        var cipher = new SecretCipher("mcp-bridge-test-master-key");
+        jdbc.update("""
+                insert into mcp_server (name,url,token_enc,enabled,tools_json,enabled_tools,tool_risks,
+                    created_at,all_spaces,bridge)
+                values ('Bridge','https://bridge.example.test/mcp/files',?,true,'[{"name":"probe"}]',
+                    'probe','{"probe":"READ"}',current_timestamp,true,true)
+                """, cipher.encrypt(token));
+        var client = new McpClient(new SsrfGuard(""), transport);
+        try {
+            var central = new ToolExecutionService(jdbc, List.of(new McpToolAdapter(jdbc, cipher, client)), new ToolAuditLog(jdbc));
+            var turn = central.openTurn(central.resolveContext(user, orgId, chat));
+            var definition = turn.offered().values().stream().findFirst().orElseThrow();
+            var outcome = turn.call(definition.functionName(), "{}");
+            assertThat(outcome.invoked()).isTrue();
+            assertThat(proof.get()).matches("[a-f0-9]{64}");
+            assertThat(definition.fingerprint()).contains(":bridge").doesNotContain(token, proof.get());
+            assertThat(outcome.text()).doesNotContain(token, proof.get());
+            assertThat(central.cards(user, orgId, chat)).hasSize(1);
+            assertThat(json.writeValueAsString(central.cards(user, orgId, chat))).doesNotContain(token, proof.get());
+            var audit = jdbc.queryForList("select * from tool_call_log");
+            assertThat(audit).hasSize(1);
+            assertThat(audit.getFirst().get("OK")).isEqualTo(false);
+            assertThat(json.writeValueAsString(audit)).doesNotContain(token, proof.get());
+        } finally {
+            client.close();
+        }
     }
 }
