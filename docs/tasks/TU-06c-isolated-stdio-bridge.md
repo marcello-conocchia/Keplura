@@ -1,6 +1,6 @@
 # TU-06c — Isolierter MCP-stdio-Adapter (Neubau mit stärkerer Isolation)
 
-Status: **Entwicklung läuft nach Freigabe der Vorabprüfung auf `9403905`.** Aus TU-06 (PR #39) herausgenommen (PO-Entscheidung 27.11.2026 im Chat: „Aus #39 herausnehmen“ auf Review-Befund 8, Major). TU-06 ist seit 28.11.2026 auf main (9364c77); diese Aufgabe ist die nächste. Rollen (PO 27.11.2026): **Entwicklung und unabhängige Prüfung (Code + Security) sind getrennt.** Die erste Fassung steckt in Commit 19d01fa (zurückgenommen in b1206e0). Die Probe mit einem echten stdio-Server unter `ci/evidence/20261127-bridge-smoke/` bleibt als Nachweis der ersten Fassung erhalten.
+Status: **Abgeschlossen mit PR #43 (Squash-Merge 6d5ba41, 29.11.2026).** Container-Abnahme unter `ci/evidence/20261129-tu06c-container/`, lokale CI unter `ci/evidence/20261129-151547/`. Relay (B5) folgt als eigene Aufgabe. Aus TU-06 (PR #39) herausgenommen (PO-Entscheidung 27.11.2026 im Chat: „Aus #39 herausnehmen“ auf Review-Befund 8, Major). TU-06 ist seit 28.11.2026 auf main (9364c77); diese Aufgabe ist die nächste. Rollen (PO 27.11.2026): **Entwicklung und unabhängige Prüfung (Code + Security) sind getrennt.** Die erste Fassung steckt in Commit 19d01fa (zurückgenommen in b1206e0). Die Probe mit einem echten stdio-Server unter `ci/evidence/20261127-bridge-smoke/` bleibt als Nachweis der ersten Fassung erhalten.
 
 Klasse A: Prozessisolation, Zugangsdaten, Netzgrenzen, neue Deploy-Dienste.
 
