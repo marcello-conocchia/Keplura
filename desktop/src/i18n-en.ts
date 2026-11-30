@@ -712,6 +712,7 @@ export const EN: Record<string, string> = {
   "Wissenssuche, Dokumentstellen und Chat-Anhänge als Werkzeuge für diese Organisation freigeben": "Enable knowledge search, document reading and chat attachments as tools for this organization",
   "Internes Ziel für diese Organisation – Daten bleiben im Haus": "Internal destination for this organization – data stays in-house",
   "Websuche und Webseitenabruf als Werkzeuge freigeben – nur bei Fragen mit „Im Web suchen“": "Enable web search and page fetching as tools – only for questions with “Search the web”",
+  "Suche in eigenen früheren Chats, Zeit und Aufgabenlisten im Chat als Werkzeuge freigeben": "Enable search in your own earlier chats, time and chat task lists as tools",
   "keine Websuche eingerichtet": "no web search configured",
   "Werkzeugeinstellungen benötigen die Organisationsverwaltung.": "Tool settings require organization administration.",
   "Folgeaktion zu {0}": "Follow-up action to {0}",

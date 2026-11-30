@@ -19,10 +19,19 @@ public class ToolSettingsController {
     /** {@code kind}: {@code mcp} or {@code openapi} (TU-06a); server ids are only unique within one kind. */
     public record Boundary(long serverId,String name,boolean internal,String kind) { }
     /** {@code webSearchAvailable}: a search provider is configured by the platform admin (TU-04d). */
-    public record Settings(boolean knowledgeEnabled,boolean webSearchEnabled,boolean webSearchAvailable,List<Boundary> servers) { }
-    public record Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind) {
+    /** {@code chatToolsEnabled}: chat search and time tools (TU-07a). */
+    public record Settings(boolean knowledgeEnabled,boolean webSearchEnabled,boolean webSearchAvailable,List<Boundary> servers,
+                           boolean chatToolsEnabled) {
+        public Settings(boolean knowledgeEnabled,boolean webSearchEnabled,boolean webSearchAvailable,List<Boundary> servers) {
+            this(knowledgeEnabled,webSearchEnabled,webSearchAvailable,servers,false);
+        }
+    }
+    public record Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind,Boolean chatToolsEnabled) {
+        public Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind) {
+            this(knowledgeEnabled,webSearchEnabled,serverId,internal,kind,null);
+        }
         public Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal) {
-            this(knowledgeEnabled,webSearchEnabled,serverId,internal,null);
+            this(knowledgeEnabled,webSearchEnabled,serverId,internal,null,null);
         }
     }
     private final JdbcTemplate jdbc;
@@ -58,12 +67,13 @@ public class ToolSettingsController {
     @GetMapping
     public Settings get(@PathVariable long orgId,HttpServletRequest request) {
         owner(orgId,request);
-        var flags=jdbc.query("select knowledge_enabled,web_search_enabled from org_tool_setting where org_id=?",
-                (rs,n)->new boolean[]{rs.getBoolean(1),rs.getBoolean(2)},orgId);
+        var flags=jdbc.query("select knowledge_enabled,web_search_enabled,chat_tools_enabled from org_tool_setting where org_id=?",
+                (rs,n)->new boolean[]{rs.getBoolean(1),rs.getBoolean(2),rs.getBoolean(3)},orgId);
         boolean available=false;
         try { available=webSearch!=null && webSearch.enabled(); }
         catch(RuntimeException unreadable) { /* shown as unavailable; the tool itself fails closed */ }
-        return new Settings(!flags.isEmpty() && flags.getFirst()[0],!flags.isEmpty() && flags.getFirst()[1],available,boundaries(orgId));
+        return new Settings(!flags.isEmpty() && flags.getFirst()[0],!flags.isEmpty() && flags.getFirst()[1],available,boundaries(orgId),
+                !flags.isEmpty() && flags.getFirst()[2]);
     }
     @PutMapping
     @Transactional
@@ -86,6 +96,13 @@ public class ToolSettingsController {
             }
             if(changed>0) audit(orgId,userId,null,"web_search",input.webSearchEnabled());
         }
+        if(input.chatToolsEnabled()!=null) {
+            // Own revision: chat search and time never change (or cancel) the other switches.
+            if(builtinSwitch(orgId,"chat_tools_enabled","chat_tools_revision",input.chatToolsEnabled())) {
+                audit(orgId,userId,null,"chat_tools",input.chatToolsEnabled());
+                cancelPending(orgId,List.of(ChatHistoryToolAdapter.KIND,TimeToolAdapter.KIND));
+            }
+        }
         if(input.serverId()!=null && input.internal()!=null) {
             String kind=input.kind()==null?"mcp":input.kind();
             if(!kind.equals("mcp") && !kind.equals("openapi")) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
@@ -101,6 +118,18 @@ public class ToolSettingsController {
             }
         }
         return get(orgId,request);
+    }
+    /** Column names come only from fixed call sites, never from input. Returns whether the value changed. */
+    private boolean builtinSwitch(long orgId,String column,String revision,boolean enabled) {
+        int changed=jdbc.update("update org_tool_setting set "+column+"=?,"+revision+"="+revision+"+1 where org_id=? and "+column+"<>?",enabled,orgId,enabled);
+        if(jdbc.queryForObject("select count(*) from org_tool_setting where org_id=?",Integer.class,orgId)==0) {
+            jdbc.update("insert into org_tool_setting(org_id,"+column+","+revision+") values(?,?,1)",orgId,enabled); changed=1;
+        }
+        return changed>0;
+    }
+    private void cancelPending(long orgId,List<String> adapters) {
+        for(String adapter:adapters)
+            jdbc.update("update tool_call set status='CANCELLED',decided_at=? where org_id=? and adapter=? and status='PENDING'",Timestamp.from(Instant.now()),orgId,adapter);
     }
     private void audit(long org,long user,Long server,String action,boolean enabled) {
         jdbc.update("insert into tool_admin_event(org_id,user_id,server_id,action,enabled,created_at) values(?,?,?,?,?,?)",org,user,server,action,enabled,Timestamp.from(Instant.now()));

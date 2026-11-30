@@ -851,6 +851,22 @@ class ChatApiIntegrationTest {
         assertThat(jdbc.queryForObject("select count(*) from tool_admin_event where org_id=?",Integer.class,Long.valueOf(a[1]))).isEqualTo(1);
     }
 
+    @Test void chatToolSwitchIsOwnerOnlyAuditedAndSeparateFromKnowledge() { // TU-07a C8
+        var a=fixtureChain(false); var b=fixtureChain(false);
+        String path="/api/v1/orgs/"+a[1]+"/tools/settings";
+        assertThat(exchange("GET",path,a[0],null).getBody()).contains("\"chatToolsEnabled\":false");
+        long member=jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'",Long.class,Long.valueOf(b[1]));
+        jdbc.update("insert into membership(org_id,user_id,role,created_at) values(?,?,'MEMBER',current_timestamp)",Long.valueOf(a[1]),member);
+        assertThat(exchange("PUT",path,b[0],Map.of("chatToolsEnabled",true)).getStatusCode().value()).isEqualTo(403);
+        var on=exchange("PUT",path,a[0],Map.of("chatToolsEnabled",true));
+        assertThat(on.getStatusCode().value()).isEqualTo(200);
+        assertThat(on.getBody()).contains("\"chatToolsEnabled\":true","\"knowledgeEnabled\":false");
+        assertThat(jdbc.queryForObject("select chat_tools_revision from org_tool_setting where org_id=?",Long.class,Long.valueOf(a[1]))).isEqualTo(1L);
+        assertThat(jdbc.queryForList("select action from tool_admin_event where org_id=?",String.class,Long.valueOf(a[1]))).containsExactly("chat_tools");
+        assertThat(exchange("PUT",path,a[0],Map.of("chatToolsEnabled",true)).getStatusCode().value()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("select count(*) from tool_admin_event where org_id=?",Integer.class,Long.valueOf(a[1]))).isEqualTo(1);
+    }
+
     @Test void chatToolSelectionIsOwnerOnlyCsrfProtectedAndRestoredOverHttp() {
         var owner = fixtureChain(true);
         var other = fixtureChain(false);
