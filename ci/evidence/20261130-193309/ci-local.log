@@ -1,0 +1,42 @@
+ci-local gate — run 20261130-193309  (repo: /w)
+head: c3c6379 | suites: none
+[native reader] 19:33:09: cargo build + cargo test --locked
+[1/4] server  19:33:12: mvn package (skipTests) + chunked surefire, forkCount=1, chunk=12
+  manifest: 111 test classes -> chunks of 12
+  chunk 1 (12 classes) 19:33:59
+  chunk 2 (12 classes) 19:34:49
+  chunk 3 (12 classes) 19:35:21
+  chunk 4 (12 classes) 19:36:12
+  chunk 5 (12 classes) 19:36:49
+  chunk 6 (12 classes) 19:37:13
+  chunk 7 (12 classes) 19:37:51
+  chunk 8 (12 classes) 19:38:15
+  chunk 9 (12 classes) 19:38:41
+  chunk 10 (3 classes) 19:39:07
+[2/4] desktop 19:39:16: npm ci + npm run build (vue-tsc typecheck)
+[3/4] tauri   19:39:33: cargo check --all-targets (src-tauri, Linux)
+all selected stages green — evidence: /w/ci/evidence/20261130-193309
+
+================= RESULT MATRIX =================
+STAGE                        RESULT NOTE
+server:local-reader          PASS   locked Rust build and FD snapshot regressions
+server:package               PASS   compile + fat jar
+server:chunk-1               PASS   12 classes — [INFO] Tests run: 155, Failures: 0, Errors: 0, Skipped: 5
+server:chunk-2               PASS   12 classes — [INFO] Tests run: 136, Failures: 0, Errors: 0, Skipped: 0
+server:chunk-3               PASS   12 classes — [INFO] Tests run: 155, Failures: 0, Errors: 0, Skipped: 0
+server:chunk-4               PASS   12 classes — [INFO] Tests run: 87, Failures: 0, Errors: 0, Skipped: 0
+server:chunk-5               PASS   12 classes — [INFO] Tests run: 73, Failures: 0, Errors: 0, Skipped: 0
+server:chunk-6               PASS   12 classes — [INFO] Tests run: 115, Failures: 0, Errors: 0, Skipped: 0
+server:chunk-7               PASS   12 classes — [INFO] Tests run: 82, Failures: 0, Errors: 0, Skipped: 2
+server:chunk-8               PASS   12 classes — [INFO] Tests run: 72, Failures: 0, Errors: 0, Skipped: 0
+server:chunk-9               PASS   12 classes — [INFO] Tests run: 225, Failures: 0, Errors: 0, Skipped: 1
+server:chunk-10              PASS   3 classes — [INFO] Tests run: 26, Failures: 0, Errors: 0, Skipped: 0
+server:manifest-audit        PASS   111 classes, each exactly once in 10 chunks
+desktop:build                PASS   npm ci + vue-tsc + vite build
+desktop:cargo-check          PASS   cargo check --all-targets
+e2e                          SKIP   no suite selected (--suite/--with-e2e)
+-------------------------------------------------
+failed stages : 0
+exit code     : 0  (0 green / 1 test-fail / 2 gate-integrity / 3 resource-infra)
+evidence      : /w/ci/evidence/20261130-193309
+=================================================
