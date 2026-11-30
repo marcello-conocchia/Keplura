@@ -51,6 +51,11 @@ Vergleich: Open WebUI `create_tasks`, `update_task`.
 | C8 | Schalter aus oder keine Freigabe | Werkzeuge erscheinen nicht und laufen nicht, ausstehende Karten werden abgebrochen | Integration |
 | C9 | Daten bleiben nach Austritt aus der Org | Gedächtnis wird mit der Mitgliedschaft gelöscht | Integration |
 
+## Hinweise aus der Umsetzung
+
+- Mit beiden Schaltern hat der Katalog mehr als 12 Werkzeuge. Dann gilt wie seit TU-05c die Werkzeugsuche: Das Modell schaltet Werkzeuge zuerst mit `tool_search` frei.
+- Die PostgreSQL-Probe `BuiltinToolsPostgresProbeTest` lief am 30.11.2026 grün gegen PostgreSQL 16 (pgvector/pgvector:pg16), zusammen mit der bestehenden `AttachmentPostgresProbeTest`.
+
 ## Non-Goals
 
 - keine semantische Suche, keine Indizes ohne nachgewiesenen Bedarf;
