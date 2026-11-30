@@ -3,11 +3,32 @@
   "probeImage": "registry.example.test/approved/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000",
   "maxWorkers": 8,
   "maxPerServer": 2,
+  "relay": {
+    "image": "registry.example.test/approved/keplura-server@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "program": "/opt/java/openjdk/bin/java"
+  },
   "servers": {
     "files": {
       "image": "registry.example.test/approved/files@sha256:0000000000000000000000000000000000000000000000000000000000000000",
       "program": "/usr/bin/node",
-      "arguments": ["/opt/mcp/filesystem/dist/index.js", "/work"]
+      "arguments": [
+        "/opt/mcp/filesystem/dist/index.js",
+        "/work"
+      ]
+    },
+    "fetch": {
+      "image": "registry.example.test/approved/fetch@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "program": "/usr/local/bin/python3",
+      "arguments": [
+        "-m",
+        "mcp_server_fetch"
+      ],
+      "egress": [
+        {
+          "host": "example.com",
+          "port": 443
+        }
+      ]
     }
   }
 }

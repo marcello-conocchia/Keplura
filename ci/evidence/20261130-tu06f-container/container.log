@@ -1,0 +1,25 @@
+Podman 4.9.3
+rootless=True cgroup=v2 kernel=6.6.87.2-microsoft-standard-WSL2
+Probe: docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+Worker: localhost/tu06f-probe@sha256:23fc1c03bdee62f259a484acc998843b3a690c45070036aa75783bcb19f45a1c
+Relay: localhost/tu06f-relay@sha256:59c9c69c189a6b65632edce31608a82011ffadaf04c919b75d06780e50d18a40
+Fetch: localhost/tu06f-fetch@sha256:377f148aa905c53b07c3dd647e672b5e95e304f2a6f2b9f5842cee9440acb386
+JAR sha256: e2917ef437f3273c24e285c3572352bd03b86ce5d1f3f774184eb930f59ed8b2
+Start PASS: worker service listening after limit probe and orphan cleanup
+Pod PASS: shared namespaces ['net'], infra network none, forwarder bind /relay read-only only, worker without binds
+B7/B11 PASS: worker limits {'memory.max': '268435456', 'memory.swap.max': '0', 'pids.max': '64', 'cpu.max': '100000 100000'}, a file of one session is invisible to the other
+R10/B6/B9/B10 PASS: worker uid 65534, NoNewPrivs=1, CapEff=0, only lo, read-only root, no /relay, forwarder invisible (1 own processes), AF_UNIX=38 AF_NETLINK=38 blocked
+R8/B2-B4 PASS: direct connections fail {'1.1.1.1:443': 101, '8.8.8.8:53': 101, '169.254.169.254:80': 101, '10.88.0.1:443': 101, '10.0.2.2:443': 101, '140.82.112.6:443': 101}, DNS fails {'example.com': -3, 'api.github.com': -3}
+Positive PASS: api.github.com:443 via relay: HTTP/1.1 200 OK
+R1/R3 PASS: other hosts, ports, IP literals and internal names refused with 400/403
+R5 PASS: foreign SNI ends the tunnel (SSLEOFError), plaintext gets no reply
+R4 PASS: www.github.com redirects to github.com, follow-up CONNECT refused: Tunnel connection failed: 403 Forbidden
+R11 PASS: 8 tunnels per session, the 9th gets 503, a new tunnel works after release
+R11 PASS: idle tunnel closed after 15 s
+B7 PASS: a fresh session does not see the marker of the ended session
+Lifecycle PASS: session end removes pod, worker, forwarder and the session relay directory
+R9 PASS: example.com only from the server that allows it; the other session gets 403
+R16 PASS: worker without egress: no proxy variables, AF_INET=38 blocked, no pod
+Real server PASS: mcp-server-fetch 2025.4.7 (server info 1.30.0, 2025-06-18), tools ['fetch']: example.com fetched, www.iana.org refused
+R17 PASS: after SIGKILL of the worker service the restart removes pod, containers and relay directories
+R15 PASS: 29 egress log lines, only allowlisted targets named, synthetic secret absent

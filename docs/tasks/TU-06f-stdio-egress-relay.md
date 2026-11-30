@@ -1,6 +1,6 @@
 # TU-06f — Netzfreigaben für stdio-Worker über ein Relay (B5)
 
-Status: **Entwurf zur Vorabprüfung.** Folgeaufgabe aus [TU-06c](TU-06c-isolated-stdio-bridge.md) (PO 28.11.2026: „B5 und das Relay kommen als eigene Klasse-A-Aufgabe danach“). PO 29.11.2026 im Chat: Start der Entwicklung, unabhängige Prüfung (Code + Security) durch getrennte Agenten, Rollen wieder getauscht. PO-Entscheidungen 1 und 2 am 29.11.2026 getroffen (je A, siehe unten). Hauptteil erst nach der Vorabprüfung.
+Status: **Umgesetzt, unabhängige Prüfung (Code + Security) offen.** Container-Abnahme R1–R17 und erneute TU-06c-Abnahme bestanden: `ci/evidence/20261130-tu06f-container/`. Folgeaufgabe aus [TU-06c](TU-06c-isolated-stdio-bridge.md) (PO 28.11.2026: „B5 und das Relay kommen als eigene Klasse-A-Aufgabe danach“). PO 29.11.2026 im Chat: Start der Entwicklung, unabhängige Prüfung (Code + Security) durch getrennte Agenten, Rollen wieder getauscht. PO-Entscheidungen 1 und 2 am 29.11.2026 getroffen (je A, siehe unten). PO 30.11.2026 („fang an“): Umsetzung beginnt ohne abgeschlossene Vorabprüfung; der Entwurf geht zusammen mit dem Code in die Prüfung.
 
 Klasse A: ausgehende Verbindungen aus fremdem Code (SSRF-Fläche), Prozessisolation, neue Deploy-Bestandteile.
 
@@ -28,6 +28,13 @@ Ein stdio-Worker aus TU-06c hat kein Netz. Manche Werkzeuge brauchen aber einen 
   3. antwortet `200`, liest den TLS-ClientHello mit Größengrenze und prüft die SNI. Fehlt sie, weicht sie ab oder ist es kein TLS, schließt es ohne Verbindung zum Ziel;
   4. verbindet sich mit `Proxy.NO_PROXY` und Zeitlimit mit der geprüften Adresse, sendet den gepufferten ClientHello und reicht danach Bytes in beide Richtungen mit Grenzen durch.
 - **Lebensdauer:** Pod, Worker, Weiterleiter und Socket-Verzeichnis tragen Instanz- und Sitzungslabels. Sitzungsende, Frist, Kanalverlust und Neustart entfernen alles wie in TU-06c (B8).
+
+**Umsetzung (Abweichungen und Details):**
+- Pod-Mitglieder erhalten `--ipc=private` statt `--ipc=none`, weil Podman `ipc=none` in Pods ablehnt. Der IPC-Namensraum bleibt je Container getrennt, der Pod teilt nur `net`.
+- Der Startdienst prüft vor dem Start des Workers per Inspect, dass der Pod nur `net` teilt, das Infra-Netz `none` ist, der Worker im Netz des Infra-Containers läuft und der Weiterleiter genau einen schreibgeschützten Bind-Mount `/relay` hat. Der Worker startet erst, wenn der Weiterleiter seine Bereitschaft meldet.
+- Der Weiterleiter läuft als UID 65533 mit dem festen Befehl `<program> … -jar /app/keplura-server.jar --mcp-relay-forwarder`. Das Socket-Verzeichnis je Sitzung hat Modus `0711`, der Socket `0666`. Das Relay-Wurzelverzeichnis muss dem Startdienstkonto gehören und genau `0700` haben, sonst startet der Dienst nicht.
+- ClientHellos mit `encrypted_client_hello` werden abgewiesen, weil der innere Name verborgen wäre.
+- Beim Neustart entfernt der Startdienst zuerst Pods, dann Container seiner Instanz und leert das Relay-Wurzelverzeichnis.
 
 **Verworfene Alternativen:**
 - *Internes Podman-Netz mit Proxy-Container:* Mehrere Worker im gleichen Netz könnten sich erreichen (B6). Ein Netz je Sitzung ist schwerer und lässt DNS und Gateway als zusätzliche Fläche offen.

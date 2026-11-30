@@ -425,6 +425,51 @@ höchstens drei stdio-Aufrufe gleichzeitig. Diese feste Grenze beschränkt den
 Pufferbedarf für gleichzeitig verarbeitete Anfragen und Antworten unabhängig
 von der Anzahl offener Sitzungen.
 
+### Netzfreigaben über das Relay
+
+Ohne Angabe bleibt ein Worker netzlos. Braucht ein Werkzeug einen bestimmten
+Internetdienst, bekommt sein Server in `workers.json` eine Liste `egress` mit
+exakten Hostnamen und Ports, zum Beispiel
+`{"host": "api.github.com", "port": 443}`. Wildcards, IP-Adressen und interne
+Namen (`localhost`, `.local`, `.internal`, `.arpa`) sind nicht erlaubt,
+höchstens 16 Einträge je Server. Die Freigaben stehen nur hier. Die
+Admin-Oberfläche zeigt und ändert sie nicht.
+
+- **Weiterleiter:** Sobald ein Server `egress` hat, verlangt die Deklaration
+  einen Eintrag `relay` mit Image per Digest und Java-Programm, zum Beispiel
+  das Bridge-Image mit `/opt/java/openjdk/bin/java`. Das Image muss
+  `/app/keplura-server.jar` enthalten und wird wie die Worker vorinstalliert.
+- **Relay-Verzeichnis:** Ein Verzeichnis für die Sitzungs-Sockets anlegen
+  (`/run/keplura-stdio-relay` bzw. `KEPLURA_STDIO_RELAY_DIR`). Eigentümer ist
+  das Startdienstkonto, Modus genau `0700`. Bei anderen Rechten verweigert der
+  Startdienst seinen Start. Das Verzeichnis wird nur in den jeweiligen
+  Weiterleiter eingebunden, nie in die Bridge oder einen Worker.
+- **Ablauf:** Für einen Server mit Freigaben startet der Startdienst je Sitzung
+  einen Pod mit einem Netz-Namensraum, der nur Loopback enthält. Darin laufen
+  der Worker und ein Weiterleiter unter getrennten Benutzern und
+  PID-Namensräumen. Der Worker erhält `HTTPS_PROXY` und `HTTP_PROXY` auf
+  `http://127.0.0.1:3128` sowie `NODE_USE_ENV_PROXY=1`. Diese und weitere
+  Proxy- und Zertifikatsvariablen sind in `environment` verboten. Das Relay im
+  Startdienst prüft jede `CONNECT`-Anfrage gegen die Freigaben des Servers,
+  löst den Namen selbst auf, akzeptiert nur öffentliche Adressen und verbindet
+  sich mit genau der geprüften Adresse. Nur TLS ist erlaubt. Der Name im
+  TLS-ClientHello (SNI) muss dem freigegebenen Host entsprechen.
+- **Grenzen je Sitzung:** 8 gleichzeitige Verbindungen, 32 MiB in beide
+  Richtungen zusammen, 5 Sekunden für Auflösung, ClientHello und
+  Verbindungsaufbau, 15 Sekunden Leerlauf. Das Sitzungsende beendet alle
+  Verbindungen.
+- **Protokoll:** Je Verbindung schreibt der Startdienst eine Zeile mit Server,
+  Ziel, Ergebnis und Byte-Anzahl. Abgelehnte Namen erscheinen nicht, Inhalte
+  und Header nie.
+
+**Restrisiko (PO-Entscheidung 29.11.2026):** Jede Freigabe erlaubt dem
+Werkzeug, Daten an diesen Dienst zu senden, zum Beispiel in ein fremdes
+Konto bei GitHub. Das Relay bricht TLS nicht auf. Bei Diensten hinter
+gemeinsamen CDNs kann ein Werkzeug im TLS-Inneren unter Umständen einen
+anderen Host desselben Anbieters ansprechen (Domain Fronting). Nur Dienste
+freigeben, denen man diese Möglichkeit zutraut, und Freigaben so eng wie
+möglich halten.
+
 Für B10 und B17 `deploy/mcp-stdio/check-bridge-container.py <Container-ID>`
 auf die laufende Bridge anwenden. Der Test prüft Mounts und Umgebung per
 Runtime-Inspect und gibt keine Umgebungswerte aus.
