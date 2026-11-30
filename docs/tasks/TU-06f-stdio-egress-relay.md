@@ -1,6 +1,6 @@
 # TU-06f — Netzfreigaben für stdio-Worker über ein Relay (B5)
 
-Status: **Umgesetzt, unabhängige Prüfung (Code + Security) offen.** Container-Abnahme R1–R17 und erneute TU-06c-Abnahme bestanden: `ci/evidence/20261130-tu06f-container/`. Folgeaufgabe aus [TU-06c](TU-06c-isolated-stdio-bridge.md) (PO 28.11.2026: „B5 und das Relay kommen als eigene Klasse-A-Aufgabe danach“). PO 29.11.2026 im Chat: Start der Entwicklung, unabhängige Prüfung (Code + Security) durch getrennte Agenten, Rollen wieder getauscht. PO-Entscheidungen 1 und 2 am 29.11.2026 getroffen (je A, siehe unten). PO 30.11.2026 („fang an“): Umsetzung beginnt ohne abgeschlossene Vorabprüfung; der Entwurf geht zusammen mit dem Code in die Prüfung.
+Status: **Abgeschlossen mit PR #46 (Squash-Merge 448ac74, 30.11.2026).** Prüfrunde 1 mit einem Major und zwei Minor, behoben in bff2b06; Nachprüfung bestanden. Container-Abnahme R1–R17 und erneute TU-06c-Abnahme bestanden: `ci/evidence/20261130-tu06f-container/`. Folgeaufgabe aus [TU-06c](TU-06c-isolated-stdio-bridge.md) (PO 28.11.2026: „B5 und das Relay kommen als eigene Klasse-A-Aufgabe danach“). PO 29.11.2026 im Chat: Start der Entwicklung, unabhängige Prüfung (Code + Security) durch getrennte Agenten, Rollen wieder getauscht. PO-Entscheidungen 1 und 2 am 29.11.2026 getroffen (je A, siehe unten). PO 30.11.2026 („fang an“): Umsetzung beginnt ohne abgeschlossene Vorabprüfung; der Entwurf geht zusammen mit dem Code in die Prüfung.
 
 Klasse A: ausgehende Verbindungen aus fremdem Code (SSRF-Fläche), Prozessisolation, neue Deploy-Bestandteile.
 
