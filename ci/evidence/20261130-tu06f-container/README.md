@@ -2,9 +2,12 @@
 
 Ubuntu 24.04 unter WSL2, Podman 4.9.3 rootless, cgroup v2 mit systemd. Der
 Startdienst lief als Nicht-root-Prozess unter Linux, die Worker und
-Weiterleiter in rootless Pods. Beide Läufe verwendeten dasselbe JAR vom
-Produktstand `80ced39`
-(sha256 `9162bf586f9ac2ac0bd0af1bab8c2b23703e274c5079d372126717ec39500733`).
+Weiterleiter in rootless Pods. Die Relay-Abnahme lief auf dem Produktstand
+`bff2b06` nach Prüfrunde 1 (JAR sha256
+`3951ab980721717030fbc7eb44a14fc7a85ce465d3493de25e1542fe383ddeb2`). Die erneute
+TU-06c-Abnahme lief auf `80ced39` (JAR sha256
+`9162bf586f9ac2ac0bd0af1bab8c2b23703e274c5079d372126717ec39500733`). Seitdem
+änderte sich nur `EgressRelay`, das Worker ohne Freigabe nicht verwenden.
 
 ## Reproduktion
 
@@ -30,7 +33,7 @@ Nachweis, mit dem Bridge-Image aus dem lokalen Mount-Fixture und dem neuen JAR.
 | Limits-Probe | `docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec` |
 | Python-Basis | `docker.io/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64` |
 | Prüf-Worker | `localhost/tu06f-probe@sha256:23fc1c03bdee62f259a484acc998843b3a690c45070036aa75783bcb19f45a1c` |
-| Weiterleiter | `localhost/tu06f-relay@sha256:b243e84587bf185a9aac51503c10223a082922a4d0c435e33757d88c3cec0028` |
+| Weiterleiter | `localhost/tu06f-relay@sha256:a88a4c690375cf31fdf1a2f9ba67a5069af4fbc7fe7344ed4758449f39cf3678` |
 | mcp-server-fetch | `localhost/tu06f-fetch@sha256:377f148aa905c53b07c3dd647e672b5e95e304f2a6f2b9f5842cee9440acb386` |
 
 ## Abdeckung
