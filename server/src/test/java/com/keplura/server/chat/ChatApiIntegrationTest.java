@@ -867,6 +867,26 @@ class ChatApiIntegrationTest {
         assertThat(jdbc.queryForObject("select count(*) from tool_admin_event where org_id=?",Integer.class,Long.valueOf(a[1]))).isEqualTo(1);
     }
 
+    @Test void memoryApiShowsOnlyOwnEntriesAndLeavingDeletesThem() { // TU-07b C1, C9
+        var a=fixtureChain(false); var b=fixtureChain(false);
+        long org=Long.valueOf(a[1]);
+        long owner=jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'",Long.class,org);
+        long member=jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'",Long.class,Long.valueOf(b[1]));
+        jdbc.update("insert into membership(org_id,user_id,role,created_at) values(?,?,'MEMBER',current_timestamp)",org,member);
+        jdbc.update("insert into user_memory(org_id,user_id,content,created_at,updated_at) values(?,?,'OWNER_ENTRY',current_timestamp,current_timestamp)",org,owner);
+        jdbc.update("insert into user_memory(org_id,user_id,content,created_at,updated_at) values(?,?,'MEMBER_ENTRY',current_timestamp,current_timestamp)",org,member);
+        long ownerEntry=jdbc.queryForObject("select id from user_memory where content='OWNER_ENTRY'",Long.class);
+        String path="/api/v1/orgs/"+org+"/memories";
+        assertThat(exchange("GET",path,b[0],null).getBody()).contains("MEMBER_ENTRY").doesNotContain("OWNER_ENTRY");
+        assertThat(exchange("DELETE",path+"/"+ownerEntry,b[0],null).getStatusCode().value()).isEqualTo(404);
+        assertThat(exchange("GET","/api/v1/orgs/"+b[1]+"/memories",a[0],null).getStatusCode().value()).isEqualTo(404);
+        assertThat(jdbc.queryForObject("select count(*) from user_memory",Integer.class)).isEqualTo(2);
+        assertThat(exchange("DELETE","/api/v1/orgs/"+org+"/members/"+member,a[0],null).getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(jdbc.queryForList("select content from user_memory",String.class)).containsExactly("OWNER_ENTRY");
+        assertThat(exchange("DELETE",path+"/"+ownerEntry,a[0],null).getStatusCode().value()).isEqualTo(204);
+        assertThat(jdbc.queryForObject("select count(*) from user_memory",Integer.class)).isZero();
+    }
+
     @Test void chatToolSelectionIsOwnerOnlyCsrfProtectedAndRestoredOverHttp() {
         var owner = fixtureChain(true);
         var other = fixtureChain(false);

@@ -21,17 +21,18 @@ public class ToolSettingsController {
     /** {@code webSearchAvailable}: a search provider is configured by the platform admin (TU-04d). */
     /** {@code chatToolsEnabled}: chat search and time tools (TU-07a). */
     public record Settings(boolean knowledgeEnabled,boolean webSearchEnabled,boolean webSearchAvailable,List<Boundary> servers,
-                           boolean chatToolsEnabled) {
+                           boolean chatToolsEnabled,boolean memoryEnabled) {
         public Settings(boolean knowledgeEnabled,boolean webSearchEnabled,boolean webSearchAvailable,List<Boundary> servers) {
-            this(knowledgeEnabled,webSearchEnabled,webSearchAvailable,servers,false);
+            this(knowledgeEnabled,webSearchEnabled,webSearchAvailable,servers,false,false);
         }
     }
-    public record Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind,Boolean chatToolsEnabled) {
+    public record Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind,Boolean chatToolsEnabled,
+                        Boolean memoryEnabled) {
         public Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind) {
-            this(knowledgeEnabled,webSearchEnabled,serverId,internal,kind,null);
+            this(knowledgeEnabled,webSearchEnabled,serverId,internal,kind,null,null);
         }
         public Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal) {
-            this(knowledgeEnabled,webSearchEnabled,serverId,internal,null,null);
+            this(knowledgeEnabled,webSearchEnabled,serverId,internal,null,null,null);
         }
     }
     private final JdbcTemplate jdbc;
@@ -67,13 +68,13 @@ public class ToolSettingsController {
     @GetMapping
     public Settings get(@PathVariable long orgId,HttpServletRequest request) {
         owner(orgId,request);
-        var flags=jdbc.query("select knowledge_enabled,web_search_enabled,chat_tools_enabled from org_tool_setting where org_id=?",
-                (rs,n)->new boolean[]{rs.getBoolean(1),rs.getBoolean(2),rs.getBoolean(3)},orgId);
+        var flags=jdbc.query("select knowledge_enabled,web_search_enabled,chat_tools_enabled,memory_enabled from org_tool_setting where org_id=?",
+                (rs,n)->new boolean[]{rs.getBoolean(1),rs.getBoolean(2),rs.getBoolean(3),rs.getBoolean(4)},orgId);
         boolean available=false;
         try { available=webSearch!=null && webSearch.enabled(); }
         catch(RuntimeException unreadable) { /* shown as unavailable; the tool itself fails closed */ }
         return new Settings(!flags.isEmpty() && flags.getFirst()[0],!flags.isEmpty() && flags.getFirst()[1],available,boundaries(orgId),
-                !flags.isEmpty() && flags.getFirst()[2]);
+                !flags.isEmpty() && flags.getFirst()[2],!flags.isEmpty() && flags.getFirst()[3]);
     }
     @PutMapping
     @Transactional
@@ -101,6 +102,12 @@ public class ToolSettingsController {
             if(builtinSwitch(orgId,"chat_tools_enabled","chat_tools_revision",input.chatToolsEnabled())) {
                 audit(orgId,userId,null,"chat_tools",input.chatToolsEnabled());
                 cancelPending(orgId,List.of(ChatHistoryToolAdapter.KIND,TimeToolAdapter.KIND));
+            }
+        }
+        if(input.memoryEnabled()!=null) {
+            if(builtinSwitch(orgId,"memory_enabled","memory_revision",input.memoryEnabled())) {
+                audit(orgId,userId,null,"memory",input.memoryEnabled());
+                cancelPending(orgId,List.of(MemoryToolAdapter.KIND));
             }
         }
         if(input.serverId()!=null && input.internal()!=null) {
