@@ -8,7 +8,7 @@ Diese Reihenfolge ersetzt ältere allgemeine Angaben zur nächsten UI-/Roadmap-A
 
 ## Verbindliche Reihenfolge
 
-**TU-01 bis TU-06 sind abgeschlossen und auf main (TU-05a: PR #36; TU-05b–d: PR #37; TU-06: PR #39, 28.11.2026; TU-06c: PR #43, 29.11.2026; [TU-06f](tasks/TU-06f-stdio-egress-relay.md): PR #46, 30.11.2026; Nachweise in PROJECT_STATE.md). Nächster Schritt: kleiner Fix-PR für Sonderbereiche in der gemeinsamen SSRF-Regel, danach Vorbereitung von TU-07.** Genau eine aktive Implementierungsaufgabe. Größere Schritte werden in kleine PRs zerlegt; nur die unmittelbar nächste Aufgabe wird konkret angelegt.
+**TU-01 bis TU-06 sind abgeschlossen und auf main (TU-05a: PR #36; TU-05b–d: PR #37; TU-06: PR #39, 28.11.2026; TU-06c: PR #43, 29.11.2026; [TU-06f](tasks/TU-06f-stdio-egress-relay.md): PR #46, 30.11.2026; Nachweise in PROJECT_STATE.md). Nächster Schritt: [TU-07a](tasks/TU-07a-chat-search-time.md) (Chat-Suche und Zeit). Die Lücke für Sonderbereiche in `SsrfGuard.publicRouteAllowed` geht mit dem nächsten PR, der die SSRF-Regel berührt, spätestens vor Beta (PO 30.11.2026: „mach a“).** Genau eine aktive Implementierungsaufgabe. Größere Schritte werden in kleine PRs zerlegt; nur die unmittelbar nächste Aufgabe wird konkret angelegt.
 
 **Ausnahme (PO-Entscheidung 25.11.2026, Chat: „ja opption 1“):** Zusammengehörige Teilschritte desselben TU-Schritts dürfen auf PO-Anweisung in **einem PR mit getrennten Commits je Teilschritt** umgesetzt werden: eine gemeinsame Spec, ein CI-Lauf am Ende, eine Review-Runde (Klasse A weiterhin unabhängig). Erstmals angewendet auf TU-05b–d. Ohne ausdrückliche PO-Anweisung gilt weiter die Zerlegung in kleine PRs.
 
@@ -25,6 +25,27 @@ Diese Reihenfolge ersetzt ältere allgemeine Angaben zur nächsten UI-/Roadmap-A
 TU-07 ist kein Sammelticket. Bei der Vorbereitung den verbleibenden Vergleichsumfang (z. B. Kanal-Suche, Terminalwerkzeuge und Tool-Erstellung aus dem Chat) ausdrücklich zuordnen oder als offen dokumentieren; nichts stillschweigend als erreicht markieren.
 
 Der Auftrag genehmigt den abgegrenzten Tool-Use-Plan, nicht pauschal die gesamten bisherigen Meilensteine M5–M9. Zusätzliche Produktoberflächen, Stackwechsel, kostenpflichtige Dienste und Sicherheitsabwägungen mit Produktwirkung bleiben PO-Entscheidungen. Bestehende Provider-/Budgetregeln gelten weiter.
+
+## TU-07 Zerlegung
+
+Vergleichsstand: Open-WebUI-Dokumentation zu Tools und Codeausführung, abgerufen am 30.11.2026. Bereits erreicht sind Websuche und Webseitenabruf (TU-04d/e), Wissen und Chat-Dateien (TU-04a–c), Rückfragen und Tool-Suche (TU-05c/d), OpenAPI, MCP und stdio (TU-06). Reihenfolge: kleine, risikoarme Schritte zuerst. Jeder Schritt ist eine eigene Aufgabe mit Spec, Klasse und Gates; nur der nächste ist konkret angelegt.
+
+| Schritt | Umfang | Vergleich | Hinweis |
+| --- | --- | --- | --- |
+| TU-07a | Chat-Suche und Zeit | `search_chats`, `view_chat`, Zeitwerkzeuge | [Spec](tasks/TU-07a-chat-search-time.md) |
+| TU-07b | Gedächtnis je Person | `memory`-Werkzeuge | Schreiben mit Bestätigung |
+| TU-07c | Notizen | `search_notes`, `view_note`, `write_note` | Neue Oberfläche: PO-Freigabe nötig |
+| TU-07d | Aufgaben im Chat | `create_tasks`, `update_task` | |
+| TU-07e | Code Interpreter | `execute_code`, Open Terminal | Isolation aus TU-06c/f wiederverwenden |
+| TU-07f | Interaktive Visualisierungen | `render_visualization`, Artifacts | Sandbox in der Desktop-App |
+| TU-07g | Bilder erzeugen und bearbeiten | `generate_image`, `edit_image` | Anbieter und Kosten: PO-Entscheidung |
+| TU-07h | Kalender | Kalenderwerkzeuge | Datenquelle: PO-Entscheidung |
+| TU-07i | Automationen, Timer, Benachrichtigungen | `automation`, `timer`, `notify` | Hintergrundausführung: PO-Entscheidung |
+| TU-07j | Skills | `view_skill`, `create_skill` | |
+| TU-07k | Unteragenten | `delegate_task` | |
+| TU-07l | Eigene Tools mit Verwaltung, Versionen und Erstellung aus dem Chat | Workspace-Tools, `create_tool` | Ausführung nur isoliert |
+
+Offen und nicht zugeordnet: Kanäle und Kanalsuche (Keplura hat keine Kanäle, neue Produktfläche), Personensuche `search_users`, Sprach-Avatar, automatische Werkzeugfreigabe durch ein Modell. Sie gelten nicht als erreicht.
 
 ## Sicherheitsregeln
 
