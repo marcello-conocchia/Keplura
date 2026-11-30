@@ -8,7 +8,7 @@ Diese Reihenfolge ersetzt ältere allgemeine Angaben zur nächsten UI-/Roadmap-A
 
 ## Verbindliche Reihenfolge
 
-**TU-01 bis TU-06 sind abgeschlossen und auf main (TU-05a: PR #36; TU-05b–d: PR #37; TU-06: PR #39, 28.11.2026; TU-06c: PR #43, 29.11.2026; Nachweise in PROJECT_STATE.md). Nächster Schritt: [TU-06f](tasks/TU-06f-stdio-egress-relay.md) (Relay für stdio-Worker, B5, PO 28.11.2026), danach TU-07.** Genau eine aktive Implementierungsaufgabe. Größere Schritte werden in kleine PRs zerlegt; nur die unmittelbar nächste Aufgabe wird konkret angelegt.
+**TU-01 bis TU-06 sind abgeschlossen und auf main (TU-05a: PR #36; TU-05b–d: PR #37; TU-06: PR #39, 28.11.2026; TU-06c: PR #43, 29.11.2026; [TU-06f](tasks/TU-06f-stdio-egress-relay.md): PR #46, 30.11.2026; Nachweise in PROJECT_STATE.md). Nächster Schritt: kleiner Fix-PR für Sonderbereiche in der gemeinsamen SSRF-Regel, danach Vorbereitung von TU-07.** Genau eine aktive Implementierungsaufgabe. Größere Schritte werden in kleine PRs zerlegt; nur die unmittelbar nächste Aufgabe wird konkret angelegt.
 
 **Ausnahme (PO-Entscheidung 25.11.2026, Chat: „ja opption 1“):** Zusammengehörige Teilschritte desselben TU-Schritts dürfen auf PO-Anweisung in **einem PR mit getrennten Commits je Teilschritt** umgesetzt werden: eine gemeinsame Spec, ein CI-Lauf am Ende, eine Review-Runde (Klasse A weiterhin unabhängig). Erstmals angewendet auf TU-05b–d. Ohne ausdrückliche PO-Anweisung gilt weiter die Zerlegung in kleine PRs.
 
