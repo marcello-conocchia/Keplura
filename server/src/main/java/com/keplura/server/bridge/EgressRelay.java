@@ -114,6 +114,7 @@ final class EgressRelay implements AutoCloseable {
         String result = "denied";
         boolean counted = false;
         Socket upstream = null;
+        var tunnel = new AtomicLong();
         try {
             // A silent forwarder connection must not hold a relay thread until the session ends.
             var requestTimer = timers.schedule(() -> quietly(client), REQUEST_MILLIS, TimeUnit.MILLISECONDS);
@@ -151,7 +152,7 @@ final class EgressRelay implements AutoCloseable {
                 reply(out, 502, "Bad Gateway");
                 return;
             }
-            if (addresses.isEmpty() || !addresses.stream().allMatch(SsrfGuard::publicRouteAllowed)) {
+            if (addresses.isEmpty() || !addresses.stream().allMatch(EgressRelay::routable)) {
                 result = "address";
                 reply(out, 403, "Forbidden");
                 return;
@@ -178,13 +179,13 @@ final class EgressRelay implements AutoCloseable {
                 return;
             }
             result = "ok";
-            if (!budget(session, hello.raw().length)) {
+            if (!budget(session, tunnel, hello.raw().length)) {
                 result = "limit";
                 return;
             }
             upstream.getOutputStream().write(hello.raw());
             upstream.getOutputStream().flush();
-            result = pump(in, out, client, upstream, session);
+            result = pump(in, out, client, upstream, session, tunnel);
         } catch (IOException | RuntimeException e) {
             if ("denied".equals(result) && target != null) result = "failed";
         } finally {
@@ -197,12 +198,12 @@ final class EgressRelay implements AutoCloseable {
             quietly(client);
             // Only allowlisted targets are named. No payloads, headers or credentials reach the log.
             log.write("stdio egress server=" + session.server + (target == null ? "" : " target=" + target)
-                    + " result=" + result + " bytes=" + session.bytes.get());
+                    + " result=" + result + " bytes=" + tunnel.get() + " session_bytes=" + session.bytes.get());
         }
     }
 
-    private String pump(InputStream clientIn, OutputStream clientOut, Closeable client, Socket upstream, Session session)
-            throws IOException {
+    private String pump(InputStream clientIn, OutputStream clientOut, Closeable client, Socket upstream, Session session,
+                        AtomicLong tunnel) throws IOException {
         var last = new AtomicLong(System.nanoTime());
         var outcome = new java.util.concurrent.atomic.AtomicReference<>("ok");
         Runnable stop = () -> { quietly(client); quietly(upstream); };
@@ -212,9 +213,9 @@ final class EgressRelay implements AutoCloseable {
                 stop.run();
             }
         }, 1, 1, TimeUnit.SECONDS);
-        var reverse = Thread.ofVirtual().start(() -> copy(upstreamIn(upstream), clientOut, session, last, outcome, stop));
+        var reverse = Thread.ofVirtual().start(() -> copy(upstreamIn(upstream), clientOut, session, tunnel, last, outcome, stop));
         try {
-            copy(clientIn, upstream.getOutputStream(), session, last, outcome, stop);
+            copy(clientIn, upstream.getOutputStream(), session, tunnel, last, outcome, stop);
             reverse.join(TimeUnit.SECONDS.toMillis(WorkerConfig.TIMEOUT_SECONDS));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -233,12 +234,12 @@ final class EgressRelay implements AutoCloseable {
         }
     }
 
-    private static void copy(InputStream in, OutputStream out, Session session, AtomicLong last,
+    private static void copy(InputStream in, OutputStream out, Session session, AtomicLong tunnel, AtomicLong last,
                              java.util.concurrent.atomic.AtomicReference<String> outcome, Runnable stop) {
         byte[] buffer = new byte[16 * 1024];
         try {
             for (int n; (n = in.read(buffer)) >= 0; ) {
-                if (!budget(session, n)) {
+                if (!budget(session, tunnel, n)) {
                     outcome.compareAndSet("ok", "limit");
                     break;
                 }
@@ -253,8 +254,32 @@ final class EgressRelay implements AutoCloseable {
         }
     }
 
-    private static boolean budget(Session session, int count) {
+    private static boolean budget(Session session, AtomicLong tunnel, int count) {
+        tunnel.addAndGet(count);
         return session.bytes.addAndGet(count) <= MAX_BYTES;
+    }
+
+    /**
+     * Only globally routable unicast targets. Builds on the shared public-route policy and additionally refuses
+     * special-purpose ranges that policy lets through: IPv6 outside 2000::/3, the IETF protocol block 2001::/23
+     * (Teredo, benchmarking, ORCHID), documentation 2001:db8::/32 and 3fff::/20, and the IPv4 special-purpose
+     * blocks 192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 198.51.100.0/24 and 203.0.113.0/24.
+     */
+    static boolean routable(InetAddress address) {
+        if (!SsrfGuard.publicRouteAllowed(address)) return false;
+        byte[] b = address.getAddress();
+        if (b.length == 4) {
+            int first = b[0] & 0xff, second = b[1] & 0xff, third = b[2] & 0xff;
+            return !(first == 192 && second == 0 && (third == 0 || third == 2))
+                    && !(first == 192 && second == 88 && third == 99)
+                    && !(first == 198 && second == 51 && third == 100)
+                    && !(first == 203 && second == 0 && third == 113);
+        }
+        int first = b[0] & 0xff, second = b[1] & 0xff, third = b[2] & 0xff, fourth = b[3] & 0xff;
+        if ((first & 0xe0) != 0x20) return false; // not 2000::/3 global unicast
+        if (first == 0x20 && second == 0x01 && third < 0x02) return false; // 2001::/23
+        if (first == 0x20 && second == 0x01 && third == 0x0d && fourth == 0xb8) return false; // 2001:db8::/32
+        return !(first == 0x3f && second == 0xff && (third & 0xf0) == 0); // 3fff::/20
     }
 
     private List<InetAddress> resolve(String host) throws IOException {

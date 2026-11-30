@@ -34,6 +34,9 @@ class EgressRelayTest {
     private final ConcurrentLinkedQueue<String> log = new ConcurrentLinkedQueue<>();
     private final List<AutoCloseable> cleanup = new ArrayList<>();
     private volatile List<InetAddress> answer = List.of(PUBLIC);
+    private volatile long resolveDelayMillis;
+    private volatile boolean connectHangs;
+    private final List<Integer> connectTimeouts = new CopyOnWriteArrayList<>();
     private ServerSocket upstream;
 
     private static InetAddress address(String literal) {
@@ -61,9 +64,17 @@ class EgressRelayTest {
         });
         var relay = new EgressRelay(host -> {
             resolutions.incrementAndGet();
+            if (resolveDelayMillis > 0) {
+                try { Thread.sleep(resolveDelayMillis); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
             return answer;
         }, (target, timeout) -> {
             dialed.add(target);
+            connectTimeouts.add(timeout);
+            if (connectHangs) { // an unresponsive target: the connector waits exactly the timeout it was given
+                try { Thread.sleep(timeout); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                throw new java.net.SocketTimeoutException("connect timed out");
+            }
             var socket = new Socket();
             socket.connect(upstream.getLocalSocketAddress(), timeout);
             return socket;
@@ -161,13 +172,26 @@ class EgressRelayTest {
         var relay = relay();
         for (var addresses : List.of(List.of(PUBLIC, address("10.0.0.1")), List.of(address("127.0.0.1")),
                 List.of(address("::ffff:10.0.0.1")), List.of(address("64:ff9b::a00:1")), List.of(address("169.254.169.254")),
-                List.of(address("fd00::1")), List.of(address("100.64.0.1")), List.<InetAddress>of())) {
+                List.of(address("fd00::1")), List.of(address("100.64.0.1")), List.of(address("2001:db8::1")),
+                List.of(PUBLIC, address("2001:db8:85a3::8a2e:370:7334")), List.of(address("3fff::1")),
+                List.of(address("2001::1")), List.of(address("2001:2::1")), List.of(address("2001:10::1")),
+                List.of(address("100::1")), List.of(address("5f00::1")), List.of(address("ff02::1")),
+                List.of(address("2002:0a00:0001::1")), List.of(address("192.0.2.1")), List.of(address("198.51.100.7")),
+                List.of(address("203.0.113.9")), List.of(address("192.0.0.8")), List.of(address("192.88.99.1")),
+                List.<InetAddress>of())) {
             answer = addresses;
             var client = open(relay, session(HOST + ":443"));
             send(client, "CONNECT " + HOST + ":443 HTTP/1.1\r\n\r\n");
             assertThat(response(client.getInputStream())).as(addresses.toString()).startsWith("HTTP/1.1 403 ");
         }
         assertThat(dialed).isEmpty();
+    }
+
+    @Test void routablePolicyKeepsOrdinaryPublicAddresses() { // R2
+        for (String literal : List.of("93.184.216.34", "140.82.112.6", "2606:4700:4700::1111", "2a00:1450:4001:80b::200e",
+                "2620:fe::fe", "2002:5db8:d822::1")) {
+            assertThat(EgressRelay.routable(address(literal))).as(literal).isTrue();
+        }
     }
 
     @Test void neverResolvesTheNameASecondTime() throws Exception { // R2: rebinding between check and dial
@@ -301,6 +325,73 @@ class EgressRelayTest {
         assertThat(resolutions).hasValue(0);
     }
 
+    @Test void aHangingResolutionEndsAfterItsDeadline() throws Exception { // R11
+        var relay = relay();
+        resolveDelayMillis = 30_000;
+        var client = open(relay, session(HOST + ":443"));
+        long started = System.nanoTime();
+        send(client, "CONNECT " + HOST + ":443 HTTP/1.1\r\n\r\n");
+        assertThat(response(client.getInputStream())).startsWith("HTTP/1.1 502 ");
+        assertThat(java.time.Duration.ofNanos(System.nanoTime() - started))
+                .isBetween(java.time.Duration.ofMillis(EgressRelay.RESOLVE_MILLIS - 500), java.time.Duration.ofMillis(EgressRelay.RESOLVE_MILLIS + 3_000));
+        assertThat(dialed).isEmpty();
+    }
+
+    @Test void anIncompleteClientHelloEndsAfterItsDeadline() throws Exception { // R11
+        var relay = relay();
+        var client = open(relay, session(HOST + ":443"));
+        send(client, "CONNECT " + HOST + ":443 HTTP/1.1\r\n\r\n");
+        assertThat(response(client.getInputStream())).startsWith("HTTP/1.1 200 ");
+        byte[] hello = clientHello(HOST);
+        client.getOutputStream().write(Arrays.copyOf(hello, hello.length / 2));
+        long started = System.nanoTime();
+        assertThat(closedByPeer(client)).isTrue();
+        assertThat(java.time.Duration.ofNanos(System.nanoTime() - started))
+                .isBetween(java.time.Duration.ofMillis(EgressRelay.HELLO_MILLIS - 500), java.time.Duration.ofMillis(EgressRelay.HELLO_MILLIS + 3_000));
+        assertThat(dialed).isEmpty();
+    }
+
+    @Test void allAddressesShareOneConnectDeadline() throws Exception { // R11
+        var relay = relay();
+        answer = List.of(PUBLIC, address("140.82.112.6"), address("2606:4700:4700::1111"));
+        connectHangs = true;
+        var client = open(relay, session(HOST + ":443"));
+        send(client, "CONNECT " + HOST + ":443 HTTP/1.1\r\n\r\n");
+        assertThat(response(client.getInputStream())).startsWith("HTTP/1.1 200 ");
+        client.getOutputStream().write(clientHello(HOST));
+        long started = System.nanoTime();
+        assertThat(closedByPeer(client)).isTrue();
+        assertThat(java.time.Duration.ofNanos(System.nanoTime() - started))
+                .isBetween(java.time.Duration.ofMillis(EgressRelay.CONNECT_MILLIS - 500), java.time.Duration.ofMillis(EgressRelay.CONNECT_MILLIS + 3_000));
+        assertThat(connectTimeouts).allMatch(timeout -> timeout <= EgressRelay.CONNECT_MILLIS);
+        long deadline = System.currentTimeMillis() + 3_000;
+        while (log.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(20);
+        assertThat(log).anyMatch(line -> line.contains("result=connect"));
+    }
+
+    @Test void logsBytesPerTunnelAndPerSession() throws Exception { // R7
+        var relay = relay();
+        var session = session(HOST + ":443");
+        for (int i = 0; i < 2; i++) {
+            var client = open(relay, session);
+            send(client, "CONNECT " + HOST + ":443 HTTP/1.1\r\n\r\n");
+            assertThat(response(client.getInputStream())).startsWith("HTTP/1.1 200 ");
+            byte[] hello = clientHello(HOST);
+            client.getOutputStream().write(hello);
+            client.getInputStream().readNBytes(hello.length);
+            client.close();
+        }
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (log.size() < 2 && System.currentTimeMillis() < deadline) Thread.sleep(20);
+        var lines = List.copyOf(log);
+        assertThat(lines).hasSize(2);
+        long first = Long.parseLong(lines.get(0).replaceAll(".* bytes=(\\d+) .*", "$1"));
+        long second = Long.parseLong(lines.get(1).replaceAll(".* bytes=(\\d+) .*", "$1"));
+        assertThat(first).isPositive();
+        assertThat(second).isPositive();
+        assertThat(lines.get(1)).endsWith(" session_bytes=" + (first + second));
+    }
+
     @Test void closingTheSessionEndsOpenTunnels() throws Exception { // R11
         var relay = relay();
         var session = session(HOST + ":443");
@@ -331,7 +422,7 @@ class EgressRelayTest {
         long deadline = System.currentTimeMillis() + 5_000;
         while (log.size() < 2 && System.currentTimeMillis() < deadline) Thread.sleep(20);
         assertThat(log).hasSize(2).noneMatch(line -> line.contains(secret));
-        assertThat(log).anyMatch(line -> line.equals("stdio egress server=files result=denied bytes=0"));
+        assertThat(log).anyMatch(line -> line.equals("stdio egress server=files result=denied bytes=0 session_bytes=0"));
         assertThat(log).anyMatch(line -> line.startsWith("stdio egress server=files target=" + HOST + ":443 result=ok"));
     }
 

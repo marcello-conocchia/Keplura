@@ -451,15 +451,15 @@ Admin-Oberfläche zeigt und ändert sie nicht.
   `http://127.0.0.1:3128` sowie `NODE_USE_ENV_PROXY=1`. Diese und weitere
   Proxy- und Zertifikatsvariablen sind in `environment` verboten. Das Relay im
   Startdienst prüft jede `CONNECT`-Anfrage gegen die Freigaben des Servers,
-  löst den Namen selbst auf, akzeptiert nur öffentliche Adressen und verbindet
-  sich mit genau der geprüften Adresse. Nur TLS ist erlaubt. Der Name im
+  löst den Namen selbst auf, akzeptiert nur global routbare Adressen und
+  verbindet sich mit genau der geprüften Adresse. Nur TLS ist erlaubt. Der Name im
   TLS-ClientHello (SNI) muss dem freigegebenen Host entsprechen.
 - **Grenzen je Sitzung:** 8 gleichzeitige Verbindungen, 32 MiB in beide
   Richtungen zusammen, je 5 Sekunden für die Anfrage, die Auflösung, den ClientHello und
   den Verbindungsaufbau, 15 Sekunden Leerlauf. Das Sitzungsende beendet alle
   Verbindungen.
 - **Protokoll:** Je Verbindung schreibt der Startdienst eine Zeile mit Server,
-  Ziel, Ergebnis und Byte-Anzahl. Abgelehnte Namen erscheinen nicht, Inhalte
+  Ziel, Ergebnis, Bytes dieser Verbindung und Bytes der Sitzung. Abgelehnte Namen erscheinen nicht, Inhalte
   und Header nie.
 
 **Restrisiko (PO-Entscheidung 29.11.2026):** Jede Freigabe erlaubt dem
