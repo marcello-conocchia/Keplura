@@ -5,11 +5,11 @@ Go Version:   go1.22.2
 Built:        Thu Jan  1 01:00:00 1970
 OS/Arch:      linux/amd64
 rootless=true cgroup=v2 manager=systemd kernel=6.6.87.2-microsoft-standard-WSL2
-JAR sha256: e2917ef437f3273c24e285c3572352bd03b86ce5d1f3f774184eb930f59ed8b2
+JAR sha256: 9162bf586f9ac2ac0bd0af1bab8c2b23703e274c5079d372126717ec39500733
 Seccomp-Basis sha256: cc374cf23846ce1f62f4dc807a8e2b8673c783c6f56cb475467621035d281e6c
 Probe: docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 Python-Basis: docker.io/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
-Bridge: sha256:dd6baf288fda7618b2874439a843ee7275f9aa80b5bbcee12d18fbc3609c0f0c 78eb001d65a389da086cdc4c33576ea2e2b4c518b1f0fb4de3abc9d38f5d1857
+Bridge: sha256:c1ff75fcb8c3e07430e9560f09c5f6f6c2bb05dd1983c8473decf67364cda060 51eb0d778c56e8d370777d8fc76d9a9fe5dc870f2a73ce837cc086a51d959be3
 Startdienst: effektive Cgroup- und Dateigrößenprüfung vor Öffnung des Unix-Sockets bestanden
 B13 PASS: fehlendes, falsches, zu kurzes Token und Startdienst-Schlüssel: HTTP 401, 0 Starts
 B5 PASS: ansonsten gültige Deklaration mit Netzfeld auf beiden Ebenen abgelehnt, kein Listener, 0 Starts
@@ -17,7 +17,7 @@ B18/B19 PASS: unbekannter Server, zusätzliche Startfelder und fehlende/fremde S
   Verbindungsfehler: {"Bridge Loopback": 38, "Bridge IP": 38, "Keplura": 38, "Datenbank": 38, "Gateway": 38, "host.docker.internal": -3, "Metadaten": 38, "Internet": 38}
 B1/B2/B3/B4/B9 PASS: Schlüsselpfade und Eltern-/proc unzugänglich, UID 65534 trotz setuid-Bit, NoNewPrivs=1, CapEff=0, DNS gesperrt
 B10/B17/B18 PASS: /work schreibbar, Root read-only, nur erlaubte Bridge-Binds, feste Worker-Argumente
-  Worker-Image: localhost/tu06c-5d227530@sha256:e96b8dc44a378bd2361a6368d6d3e049033d0b119fa416a74f0cc46313c5be71, Seccomp=2, Netzwerk=none, Cgroups={"memory.max": "268435456", "memory.swap.max": "0", "pids.max": "64", "cpu.max": "100000 100000"}
+  Worker-Image: localhost/tu06c-6f0e7a0c@sha256:4e0b55c1c05c4adfc4bf6f6019f9533d8beb382c39947489c7bf3e7f3a525d76, Seccomp=2, Netzwerk=none, Cgroups={"memory.max": "268435456", "memory.swap.max": "0", "pids.max": "64", "cpu.max": "100000 100000"}
 B6 PASS: gleichzeitige Sitzungen, unterschiedliche PID-Namespaces, kein Zugriff auf Datei oder PID, SIGTERM=ESRCH
 B14 PASS: fehlender/fremder Besitznachweis, falscher Server, unbekannte und geschlossene ID: HTTP 404, 0 Starts
 B7 PASS: frische Sitzung sieht Marker der beendeten Sitzung nicht
@@ -27,13 +27,13 @@ B11 PASS: je Server 2, global 3; beide Überläufe HTTP 503, 0 weitere Starts, K
   pids: 63
   memory: oom_kill
   disk: 8388608
-  invalid: HTTP 502 leer nach 0.71 s, Worker entfernt
-  mismatched: HTTP 502 leer nach 0.79 s, Worker entfernt
-  output: HTTP 502 leer nach 1.18 s, Worker entfernt
-  hang: HTTP 502 leer nach 12.74 s, Worker entfernt
+  invalid: HTTP 502 leer nach 0.90 s, Worker entfernt
+  mismatched: HTTP 502 leer nach 0.84 s, Worker entfernt
+  output: HTTP 502 leer nach 1.28 s, Worker entfernt
+  hang: HTTP 502 leer nach 12.73 s, Worker entfernt
 B8/B11/B15 PASS: begrenzte Prüflasten, kaputtes JSON, falsche ID, 16 MiB Ausgabe und 12-s-Aufrufabbruch
 B8 PASS: Container mit doppelt geforktem Daemon nach DELETE entfernt
-B8 PASS: Container mit doppelt geforktem Daemon nach Sitzungsfrist entfernt (59.84 s)
+B8 PASS: Container mit doppelt geforktem Daemon nach Sitzungsfrist entfernt (59.83 s)
 B8 PASS: SIGKILL des Startdienstes, eigener verwaister Worker beim Neustart entfernt, fremder Worker antwortet
 B19 PASS: stdio-Rundlauf, fremde Verbindung ohne Nutzdaten, Größenlimit und Frist (12.00 s)
 server-filesystem PASS: initialize (2025-06-18), notifications/initialized, tools/list, list_directory(/work), DELETE unter unverändertem Seccomp-Profil; Image localhost/tu06c-filesystem@sha256:575f64aa8eb9d149471a149fb478b185e0be91d1bbb95e377b05832b0ec71089

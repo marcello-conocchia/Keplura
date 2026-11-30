@@ -2,8 +2,9 @@
 
 Ubuntu 24.04 unter WSL2, Podman 4.9.3 rootless, cgroup v2 mit systemd. Der
 Startdienst lief als Nicht-root-Prozess unter Linux, die Worker und
-Weiterleiter in rootless Pods. Beide Läufe verwendeten dasselbe JAR
-(sha256 `e2917ef437f3273c24e285c3572352bd03b86ce5d1f3f774184eb930f59ed8b2`).
+Weiterleiter in rootless Pods. Beide Läufe verwendeten dasselbe JAR vom
+Produktstand `80ced39`
+(sha256 `9162bf586f9ac2ac0bd0af1bab8c2b23703e274c5079d372126717ec39500733`).
 
 ## Reproduktion
 
@@ -29,7 +30,7 @@ Nachweis, mit dem Bridge-Image aus dem lokalen Mount-Fixture und dem neuen JAR.
 | Limits-Probe | `docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec` |
 | Python-Basis | `docker.io/library/python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64` |
 | Prüf-Worker | `localhost/tu06f-probe@sha256:23fc1c03bdee62f259a484acc998843b3a690c45070036aa75783bcb19f45a1c` |
-| Weiterleiter | `localhost/tu06f-relay@sha256:59c9c69c189a6b65632edce31608a82011ffadaf04c919b75d06780e50d18a40` |
+| Weiterleiter | `localhost/tu06f-relay@sha256:b243e84587bf185a9aac51503c10223a082922a4d0c435e33757d88c3cec0028` |
 | mcp-server-fetch | `localhost/tu06f-fetch@sha256:377f148aa905c53b07c3dd647e672b5e95e304f2a6f2b9f5842cee9440acb386` |
 
 ## Abdeckung
