@@ -37,7 +37,8 @@ class WorkerServiceTest {
                 case "info" -> info;
                 case "run" -> limits;
                 case "ps" -> "abcd1234abcd\n";
-                case "inspect" -> args.get(2).equals("{{.Path}}") ? "/bin/tool" : "[]";
+                case "inspect" -> args.get(2).equals("{{.Path}}") ? "/bin/tool"
+                        : args.get(2).equals("{{.HostConfig.NetworkMode}}") ? "none" : "[]";
                 default -> "";
             };
         }

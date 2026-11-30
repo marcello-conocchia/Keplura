@@ -4,9 +4,16 @@ package com.keplura.server.bridge;
 public final class BridgeMain {
     private BridgeMain() { }
 
-    public static int run(boolean worker) {
+    public static boolean mode(String argument) {
+        return "--mcp-stdio-bridge".equals(argument) || "--mcp-stdio-worker-service".equals(argument)
+                || "--mcp-relay-forwarder".equals(argument);
+    }
+
+    public static int run(String mode) {
+        boolean worker = !"--mcp-stdio-bridge".equals(mode);
         try {
-            if (worker) WorkerService.run(System.getenv());
+            if ("--mcp-relay-forwarder".equals(mode)) RelayForwarder.run();
+            else if (worker) WorkerService.run(System.getenv());
             else StdioBridge.run(System.getenv());
             return 0;
         } catch (InterruptedException e) {
