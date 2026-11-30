@@ -35,6 +35,7 @@ final class EgressRelay implements AutoCloseable {
     static final int CONNECT_MILLIS = 5_000;
     static final int RESOLVE_MILLIS = 5_000;
     static final int HELLO_MILLIS = 5_000;
+    static final int REQUEST_MILLIS = 5_000;
     static final int IDLE_MILLIS = 15_000;
     static final int MAX_LINE = 1_024;
     static final int MAX_HEADERS = 4_096;
@@ -114,8 +115,15 @@ final class EgressRelay implements AutoCloseable {
         boolean counted = false;
         Socket upstream = null;
         try {
-            String line = line(in, MAX_LINE);
-            skipHeaders(in);
+            // A silent forwarder connection must not hold a relay thread until the session ends.
+            var requestTimer = timers.schedule(() -> quietly(client), REQUEST_MILLIS, TimeUnit.MILLISECONDS);
+            String line;
+            try {
+                line = line(in, MAX_LINE);
+                skipHeaders(in);
+            } finally {
+                requestTimer.cancel(false);
+            }
             var request = REQUEST.matcher(line);
             String host = request.matches() ? normalize(request.group(1)) : null;
             int port = request.matches() ? Integer.parseInt(request.group(2)) : 0;

@@ -455,8 +455,8 @@ Admin-Oberfläche zeigt und ändert sie nicht.
   sich mit genau der geprüften Adresse. Nur TLS ist erlaubt. Der Name im
   TLS-ClientHello (SNI) muss dem freigegebenen Host entsprechen.
 - **Grenzen je Sitzung:** 8 gleichzeitige Verbindungen, 32 MiB in beide
-  Richtungen zusammen, 5 Sekunden für Auflösung, ClientHello und
-  Verbindungsaufbau, 15 Sekunden Leerlauf. Das Sitzungsende beendet alle
+  Richtungen zusammen, je 5 Sekunden für die Anfrage, die Auflösung, den ClientHello und
+  den Verbindungsaufbau, 15 Sekunden Leerlauf. Das Sitzungsende beendet alle
   Verbindungen.
 - **Protokoll:** Je Verbindung schreibt der Startdienst eine Zeile mit Server,
   Ziel, Ergebnis und Byte-Anzahl. Abgelehnte Namen erscheinen nicht, Inhalte

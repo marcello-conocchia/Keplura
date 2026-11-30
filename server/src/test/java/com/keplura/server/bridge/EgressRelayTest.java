@@ -291,6 +291,16 @@ class EgressRelayTest {
         assertThat(resolutions).hasValue(0);
     }
 
+    @Test void closesConnectionsThatNeverSendARequest() throws Exception { // R11
+        var relay = relay();
+        var client = open(relay, session(HOST + ":443"));
+        send(client, "CONNECT " + HOST);
+        long started = System.nanoTime();
+        assertThat(closedByPeer(client)).isTrue();
+        assertThat(java.time.Duration.ofNanos(System.nanoTime() - started)).isLessThan(java.time.Duration.ofSeconds(10));
+        assertThat(resolutions).hasValue(0);
+    }
+
     @Test void closingTheSessionEndsOpenTunnels() throws Exception { // R11
         var relay = relay();
         var session = session(HOST + ":443");
