@@ -32,6 +32,8 @@ final class WorkerService implements AutoCloseable {
     private final WorkerConfig config;
     private final byte[] key;
     private final PodmanRuntime runtime;
+    private final Path relayRoot;
+    private final EgressRelay relay;
     private final Map<String, String> slots = new HashMap<>();
     private final Semaphore channels;
     private final Semaphore exchanges = new Semaphore(3);
@@ -40,16 +42,56 @@ final class WorkerService implements AutoCloseable {
     private volatile boolean ready;
 
     WorkerService(WorkerConfig config, byte[] key, PodmanRuntime runtime) {
+        this(config, key, runtime, null, null);
+    }
+
+    WorkerService(WorkerConfig config, byte[] key, PodmanRuntime runtime, Path relayRoot, EgressRelay relay) {
         this.config = config;
         this.key = key.clone();
         this.runtime = runtime;
+        this.relayRoot = relayRoot;
+        this.relay = relay;
         this.channels = new Semaphore(config.maxWorkers() + 8);
     }
 
+    private boolean networked() {
+        return config.servers().values().stream().anyMatch(WorkerConfig.Worker::networked);
+    }
+
     void prepare() throws IOException {
+        if (networked()) {
+            if (relayRoot == null || relay == null || config.relay() == null) throw new IOException("relay unavailable");
+            prepareRelayRoot(relayRoot);
+        }
         runtime.verify(config);
         runtime.reap(config.instance());
+        if (networked()) clearRelayRoot(relayRoot);
         ready = true;
+    }
+
+    /** The relay root holds one socket directory per session and must be private to this service account. */
+    static void prepareRelayRoot(Path root) throws IOException {
+        var attributes = Files.readAttributes(root, java.nio.file.attribute.PosixFileAttributes.class, java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        int uid = (int) Files.getAttribute(root, "unix:uid", java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        if (!attributes.isDirectory() || attributes.isSymbolicLink() || uid != (int) Files.getAttribute(Path.of("/proc/self"), "unix:uid")
+                || !attributes.permissions().equals(PosixFilePermissions.fromString("rwx------"))) {
+            throw new IOException("invalid relay directory");
+        }
+    }
+
+    private static void clearRelayRoot(Path root) throws IOException {
+        try (var entries = Files.list(root)) {
+            for (var entry : (Iterable<Path>) entries::iterator) deleteTree(entry);
+        }
+    }
+
+    private static void deleteTree(Path path) throws IOException {
+        if (Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            try (var entries = Files.list(path)) {
+                for (var entry : (Iterable<Path>) entries::iterator) deleteTree(entry);
+            }
+        }
+        Files.deleteIfExists(path);
     }
 
     synchronized boolean reserve(String name, String session) {
@@ -95,6 +137,7 @@ final class WorkerService implements AutoCloseable {
     private void runSession(SocketChannel socket) throws IOException {
         Start start = null;
         boolean reserved = false;
+        RelaySession egress = null;
         AtomicReference<Process> worker = new AtomicReference<>();
         var lifetime = deadlines.schedule(() -> abort(socket, worker), WorkerConfig.TIMEOUT_SECONDS, TimeUnit.SECONDS);
         try (var in = new DataInputStream(Channels.newInputStream(socket)); var out = new DataOutputStream(Channels.newOutputStream(socket))) {
@@ -111,7 +154,14 @@ final class WorkerService implements AutoCloseable {
                 BridgeWire.write(out, BridgeWire.BUSY, EMPTY);
                 return;
             }
-            Process process = runtime.start(config.instance(), start.session(), config.servers().get(start.server()));
+            var declared = config.servers().get(start.server());
+            Process process;
+            if (declared.networked()) {
+                egress = openRelay(start, declared);
+                process = runtime.startNetworked(config.instance(), start.session(), declared, config.relay(), egress.directory());
+            } else {
+                process = runtime.start(config.instance(), start.session(), declared);
+            }
             worker.set(process);
             var stdout = new BufferedInputStream(process.getInputStream());
             BridgeWire.write(out, BridgeWire.OK, EMPTY);
@@ -139,9 +189,11 @@ final class WorkerService implements AutoCloseable {
         } finally {
             lifetime.cancel(false);
             abort(socket, worker);
+            if (egress != null) egress.close();
             if (reserved) {
                 try {
-                    runtime.stop(config.instance(), start.session());
+                    if (config.servers().get(start.server()).networked()) runtime.stopNetworked(config.instance(), start.session());
+                    else runtime.stop(config.instance(), start.session());
                 } catch (IOException e) {
                     ready = false;
                     System.err.println("stdio worker cleanup failed; new starts suspended");
@@ -150,6 +202,48 @@ final class WorkerService implements AutoCloseable {
                 }
             }
         }
+    }
+
+    /** One listening relay socket per session. Its location alone decides which server's targets apply. */
+    record RelaySession(Path directory, ServerSocketChannel server, EgressRelay.Session session) implements AutoCloseable {
+        @Override public void close() {
+            session.close();
+            EgressRelay.quietly(server);
+            try {
+                deleteTree(directory);
+            } catch (IOException ignored) {
+                // Removed with the next start of the service at the latest.
+            }
+        }
+    }
+
+    private RelaySession openRelay(Start start, WorkerConfig.Worker declared) throws IOException {
+        Path directory = relayRoot.resolve(start.session());
+        Files.createDirectory(directory, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx--x--x")));
+        Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx--x--x"));
+        var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+        var session = new EgressRelay.Session(start.server(), declared.egress());
+        var opened = new RelaySession(directory, server, session);
+        try {
+            Path socket = directory.resolve("relay.sock");
+            server.bind(UnixDomainSocketAddress.of(socket));
+            // The forwarder runs under a different, unprivileged id; nothing else can reach this directory.
+            Files.setPosixFilePermissions(socket, PosixFilePermissions.fromString("rw-rw-rw-"));
+        } catch (IOException | RuntimeException e) {
+            opened.close();
+            throw e;
+        }
+        Thread.ofVirtual().start(() -> {
+            while (server.isOpen()) {
+                try {
+                    SocketChannel client = server.accept();
+                    Thread.ofVirtual().start(() -> relay.handle(Channels.newInputStream(client), Channels.newOutputStream(client), client, session));
+                } catch (IOException e) {
+                    return;
+                }
+            }
+        });
+        return opened;
     }
 
     private static void abort(SocketChannel socket, AtomicReference<Process> process) {
@@ -196,18 +290,23 @@ final class WorkerService implements AutoCloseable {
         try (var lock = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              var singleton = lock.tryLock()) {
             if (singleton == null) throw new IOException("worker service already running");
-            Path profile = PodmanRuntime.writeWorkerProfile(baseline, socket.getParent());
-            try {
-                serve(socket, WorkerConfig.read(configFile), BridgeWire.secret(keyFile), new PodmanRuntime(profile));
+            Path relayRoot = Path.of(env.getOrDefault("KEPLURA_STDIO_RELAY_DIR", "/run/keplura-stdio-relay"));
+            Path profile = PodmanRuntime.writeWorkerProfile(baseline, socket.getParent(), false);
+            Path inetProfile = PodmanRuntime.writeWorkerProfile(baseline, socket.getParent(), true);
+            try (var relay = new EgressRelay()) {
+                serve(socket, WorkerConfig.read(configFile), BridgeWire.secret(keyFile), new PodmanRuntime(profile, inetProfile),
+                        relayRoot, relay);
             } finally {
                 Files.deleteIfExists(profile);
+                Files.deleteIfExists(inetProfile);
             }
         }
     }
 
-    private static void serve(Path socket, WorkerConfig config, byte[] key, PodmanRuntime runtime) throws IOException {
+    private static void serve(Path socket, WorkerConfig config, byte[] key, PodmanRuntime runtime, Path relayRoot,
+                              EgressRelay relay) throws IOException {
         try (var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
-             var service = new WorkerService(config, key, runtime)) {
+             var service = new WorkerService(config, key, runtime, relayRoot, relay)) {
             service.prepare(); // No listener or starts until effective limits and orphan cleanup are verified.
             if (Files.exists(socket, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 int mode = (int) Files.getAttribute(socket, "unix:mode", java.nio.file.LinkOption.NOFOLLOW_LINKS);

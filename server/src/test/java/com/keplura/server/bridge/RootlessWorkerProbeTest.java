@@ -39,7 +39,7 @@ class RootlessWorkerProbeTest {
         String image = System.getenv("KEPLURA_TEST_STDIO_PROBE_IMAGE");
         Path baseline = Path.of(System.getenv().getOrDefault("KEPLURA_STDIO_SECCOMP_BASELINE", "/usr/share/containers/seccomp.json"));
         Path profile = PodmanRuntime.writeWorkerProfile(baseline, directory);
-        var runtime = new PodmanRuntime(profile);
+        var runtime = new PodmanRuntime(profile, null);
         String instance = "probe-" + BridgeWire.id();
         // A fixed, trusted diagnostic. The service's declaration parser disallows shells in worker definitions.
         var diagnostic = new WorkerConfig.Worker(image, "/bin/sh", List.of("-c", CHECK), Map.of());
