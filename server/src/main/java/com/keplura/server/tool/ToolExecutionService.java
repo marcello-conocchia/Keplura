@@ -88,6 +88,8 @@ public class ToolExecutionService {
     /** TU-05d card kinds: an ordinary tool call or a question to the person. */
     public static final String KIND_TOOL = "TOOL";
     public static final String KIND_QUESTION = "QUESTION";
+    /** TU-07e1: code that runs in the person's app; the card always shows the code. */
+    public static final String KIND_CODE = "CODE";
 
     /** Ein Eingabefeld, Wert verlustfrei als Text (Zeichenketten roh, sonst JSON). */
     public record ArgumentField(String name, String value) {
@@ -111,6 +113,7 @@ public class ToolExecutionService {
     private final ToolCallStore cards;
     private final ToolQuestionStore questions;
     private final ToolArtifactStore artifacts;
+    private final CodeExecutionStore executions;
     private final LongSupplier nanoClock;
     private final Supplier<Instant> wallClock;
     private final ObjectMapper mapper = JsonMapper.builder().build();
@@ -141,6 +144,7 @@ public class ToolExecutionService {
         this.cards = cards;
         this.questions = new ToolQuestionStore(jdbc);
         this.artifacts = new ToolArtifactStore(jdbc);
+        this.executions = new CodeExecutionStore(jdbc);
         this.nanoClock = nanoClock;
         this.wallClock = wallClock;
     }
@@ -740,6 +744,11 @@ public class ToolExecutionService {
         return out;
     }
 
+    private int argumentLimit(ToolDefinition t) {
+        ToolAdapter adapter = adapters.get(t.adapter());
+        return adapter == null ? MAX_ARGUMENT_CHARS : Math.min(adapter.maxArgumentChars(), ToolCallStore.MAX_STORED_ARGUMENTS_JSON);
+    }
+
     private record DefinitionsKey(ToolContext context,String adapter) { }
 
     private ToolDefinition currentById(ToolContext ctx, String adapterKind, String toolId) {
@@ -817,7 +826,7 @@ public class ToolExecutionService {
         String text = null;
         try {
             var row=cards.find(cardId).orElseThrow();
-            var result = adapter.invokeWithArtifacts(ctx,t,args,row.promptMessageId());
+            var result = adapter.invokeForCard(ctx,t,args,row);
             text = Objects.requireNonNullElse(result == null ? null : result.text(), "");
             // TU-06d: files and images are verified and stored on the card; the model only reads placeholders.
             String notes = "";
@@ -829,7 +838,7 @@ public class ToolExecutionService {
                     notes = "\n[Dateien aus dem Ergebnis konnten nicht gespeichert werden und wurden verworfen.]";
                 }
             }
-            int room = Math.max(0, MAX_RESULT_CHARS - notes.length() - 16); // "[gekürzt]" must not cut the notes
+            int room = Math.max(0, Math.min(adapter.maxResultChars(), ToolCallStore.MAX_RESULT_CHARS) - notes.length() - 16); // "[gekürzt]" must not cut the notes
             if (text.length() > room) text = text.substring(0, room) + "\n[gekürzt]";
             text = text + notes;
             if(row.promptMessageId()!=null) {
@@ -912,6 +921,7 @@ public class ToolExecutionService {
     public void cancelPending(Long userId, Long conversationId) {
         try {
             cards.cancelPending(userId, conversationId, wallClock.get());
+            executions.cancelConversation(conversationId, wallClock.get());
         } catch (RuntimeException e) {
             log.warn("pending tool calls not cancelled ({})", e.getClass().getSimpleName());
         }
@@ -926,11 +936,14 @@ public class ToolExecutionService {
         ToolContext ctx = resolveContext(userId, orgId, conversationId);
         if (ctx == null) return false;
         cards.stop(conversationId, wallClock.get());
+        // TU-07e1: a code job still waiting for the app ends now; a later result is refused.
+        executions.cancelConversation(conversationId, wallClock.get());
         return true;
     }
 
     public void deleteCards(Long conversationId) {
         artifacts.deleteConversation(conversationId);
+        executions.deleteConversation(conversationId);
         questions.delete(conversationId);
         jdbc.update("delete from tool_execution_guard where conversation_id=?",conversationId);
         cards.deleteConversation(conversationId);
@@ -1121,7 +1134,7 @@ public class ToolExecutionService {
                 r.needsConfirmation(), sourceUnavailable?null:result, sourceUnavailable?null:r.error(),
                 r.createdAt(), status == ToolCallStore.Status.PENDING ? r.expiresAt() : null,
                 parent==null ? null : parent.publicId(), parent==null ? null : parent.toolName(),r.disclosureConfirmation(),sourceUnavailable,access==ReferenceAccess.UNAVAILABLE,
-                ASK_KIND.equals(r.adapter()) ? KIND_QUESTION : KIND_TOOL, questionOf(r, sourceUnavailable),
+                ASK_KIND.equals(r.adapter()) ? KIND_QUESTION : CodeInterpreterToolAdapter.KIND.equals(r.adapter()) ? KIND_CODE : KIND_TOOL, questionOf(r, sourceUnavailable),
                 sourceUnavailable || status != ToolCallStore.Status.SUCCEEDED ? List.of() : artifactsOf(r));
     }
 
@@ -1409,7 +1422,8 @@ public class ToolExecutionService {
                 dependentProposed = true; // spent even if schema/arguments/duplicate/storage checks fail
             }
             String raw = rawArguments == null || rawArguments.isBlank() ? "{}" : rawArguments;
-            if (raw.length() > MAX_ARGUMENT_CHARS) return blocked("Die Werkzeugargumente sind zu groß.", t, null);
+            int argumentLimit = argumentLimit(t);
+            if (raw.length() > argumentLimit) return blocked("Die Werkzeugargumente sind zu groß.", t, null);
             JsonNode args;
             try {
                 args = mapper.readTree(raw);
@@ -1421,7 +1435,7 @@ public class ToolExecutionService {
             String rawInvalid=ToolArgumentValidator.validate(t.inputSchema(),args);
             if(rawInvalid!=null) return blocked(rawInvalid+" Das Werkzeug wurde nicht aufgerufen.",t,null);
             // Store and execute exactly one canonical text; too large → blocked, never replaced.
-            String canonical = cards.canonical(args);
+            String canonical = cards.canonical(args, argumentLimit);
             if (canonical == null) return blocked("Die Werkzeugargumente sind zu groß.", t, null);
             args = mapper.readTree(canonical);
             String invalid = ToolArgumentValidator.validate(t.inputSchema(), args);
@@ -1506,7 +1520,7 @@ public class ToolExecutionService {
             String argumentCardId=null;
             if (t != null) {
                 try {
-                    var row=cards.create(ctx, promptMessageId, t, definitionHash(t), cards.canonical(args), ToolCallStore.Status.BLOCKED,
+                    var row=cards.create(ctx, promptMessageId, t, definitionHash(t), cards.canonical(args, argumentLimit(t)), ToolCallStore.Status.BLOCKED,
                             t.risk() == ToolRisk.CRITICAL || (parentCallId!=null && t.risk()!=ToolRisk.READ), reason, wallClock.get(),
                             t.risk()!=ToolRisk.READ ? parentCallId : null,false,privateArguments(promptMessageId,t,args));
                     argumentCardId=row.map(ToolCallStore.Row::publicId).orElse(null);

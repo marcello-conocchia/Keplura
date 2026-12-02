@@ -105,6 +105,21 @@ public class ChatContextController {
         }
     }
 
+    /** TU-07e1: extracted text of one own attachment, for the code interpreter in the person's app. */
+    @GetMapping("/attachments/{attachmentId}/text")
+    public ResponseEntity<String> attachmentText(@PathVariable("orgId") Long orgId,
+                                                 @PathVariable("conversationId") Long cid,
+                                                 @PathVariable("attachmentId") Long attachmentId,
+                                                 HttpServletRequest request) {
+        var text = service.attachmentText(user(request), orgId, cid, attachmentId);
+        return ResponseEntity.ok()
+                .contentType(new org.springframework.http.MediaType("text", "plain", java.nio.charset.StandardCharsets.UTF_8))
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "sandbox; default-src 'none'")
+                .header("Cache-Control", "no-store")
+                .body(text.text());
+    }
+
     @DeleteMapping("/attachments/{attachmentId}")
     public ResponseEntity<Void> deleteAttachment(@PathVariable("orgId") Long orgId,
                                                  @PathVariable("conversationId") Long cid,

@@ -24,6 +24,9 @@ const decidable = computed(() => canDecide(props.card));
 const headingId = computed(() => `tool-call-${props.card.id}`);
 /** TU-05d: a question to the person is answered, not executed. */
 const isQuestion = computed(() => props.card.kind === "QUESTION");
+/** TU-07e1: code that runs in this app's network-less sandbox; the code is always shown in full. */
+const isCode = computed(() => props.card.kind === "CODE");
+const code = computed(() => props.card.argumentFields.find((f) => f.name === "code")?.value ?? null);
 const freeAnswer = ref("");
 const MAX_ANSWER = 1000;
 function sendFree() {
@@ -44,12 +47,15 @@ const deadline = computed(() =>
   >
     <header class="tool-card-head">
       <h4 :id="headingId" class="tool-card-title">
-        <span class="tool-card-kicker">{{ isQuestion ? $t("Rückfrage") : $t("Werkzeug") }}</span>
+        <span class="tool-card-kicker">{{ isQuestion ? $t("Rückfrage") : isCode ? $t("Code-Interpreter") : $t("Werkzeug") }}</span>
         <code v-if="!isQuestion">{{ card.tool }}</code>
-        <span v-if="!isQuestion" class="tool-card-source">· {{ card.source }}</span>
+        <span v-if="!isQuestion && !isCode" class="tool-card-source">· {{ card.source }}</span>
       </h4>
       <span v-if="isQuestion" class="tool-card-pills">
         <StatusPill :tone="meta.tone" data-testid="chat-tool-call-status">{{ card.status === "SUCCEEDED" ? $t("Beantwortet") : card.status === "REJECTED" ? $t("Nicht beantwortet") : $t(meta.label) }}</StatusPill>
+      </span>
+      <span v-else-if="isCode" class="tool-card-pills">
+        <StatusPill :tone="meta.tone" data-testid="chat-tool-call-status">{{ card.status === "RUNNING" ? $t("Wartet auf Ausführung") : $t(meta.label) }}</StatusPill>
       </span>
       <span v-else class="tool-card-pills">
         <StatusPill :tone="card.risk === 'CRITICAL' ? 'error' : card.risk === 'WRITE' ? 'wait' : 'neutral'" data-testid="chat-tool-call-risk">{{ $t(riskLabel(card.risk)) }}</StatusPill>
@@ -81,6 +87,21 @@ const deadline = computed(() =>
       </div>
       <p v-if="error" class="tool-card-alert" role="alert">{{ error }}</p>
       <p v-if="card.error" class="tool-card-note" data-testid="chat-tool-call-error">{{ serverText(card.error) }}</p>
+    </template>
+    <template v-else-if="isCode">
+      <div class="tool-card-full">
+        <p class="tool-card-kicker">{{ $t("Python-Code (läuft in dieser App ohne Netzzugriff)") }}</p>
+        <pre v-if="code !== null" data-testid="chat-tool-code">{{ code }}</pre>
+        <p v-else class="tool-card-note">{{ $t("Der Code wurde nicht gespeichert (zu groß oder ungültig).") }}</p>
+      </div>
+      <p v-if="card.status === 'RUNNING'" class="tool-card-note">{{ $t("Die Ausführung läuft in dieser App, höchstens 30 Sekunden.") }}</p>
+      <p v-if="error" class="tool-card-alert" role="alert">{{ error }}</p>
+      <p v-if="card.error" class="tool-card-note" data-testid="chat-tool-call-error">{{ serverText(card.error) }}</p>
+      <div v-if="card.result" class="tool-card-result">
+        <p class="tool-card-kicker">{{ $t("Ausgabe") }}</p>
+        <pre data-testid="chat-tool-call-result">{{ card.result }}</pre>
+      </div>
+      <ToolArtifacts v-if="card.artifacts?.length" :artifacts="card.artifacts" :org-id="orgId ?? null" :conversation-id="conversationId ?? null" />
     </template>
     <template v-else>
     <p v-if="card.mayContainInternal" class="tool-card-note" data-testid="chat-tool-call-disclosure">{{ $t("Enthält möglicherweise interne Inhalte.") }}</p>

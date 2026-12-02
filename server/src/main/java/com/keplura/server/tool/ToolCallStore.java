@@ -42,7 +42,8 @@ public class ToolCallStore {
     public static final Duration CONFIRMATION_TTL = Duration.ofMinutes(10);
     /** Ab hier gilt ein RUNNING ohne Abschluss in der Anzeige als „unklar“. */
     public static final Duration RUNNING_STALE_AFTER = Duration.ofMinutes(5);
-    static final int MAX_RESULT_CHARS = ToolExecutionService.MAX_RESULT_CHARS;
+    /** Stored result bound (V43 column 20 000; adapters cap their own text lower, see {@link ToolAdapter#maxResultChars()}). */
+    static final int MAX_RESULT_CHARS = 19_980;
 
     /** Vollständige Zeile (serverintern). */
     public record Row(long id, String publicId, long conversationId, Long promptMessageId, long userId, long orgId,
@@ -52,8 +53,10 @@ public class ToolCallStore {
                       Instant expiresAt, Instant startedAt, boolean superseded, Long parentCallId,boolean disclosureConfirmation) {
     }
 
-    /** Maximal speicherbare Länge der kanonischen Argumente (= Turn-Limit). */
+    /** Default length of the canonical arguments (= turn limit of ordinary tools). */
     public static final int MAX_ARGUMENTS_JSON = ToolExecutionService.MAX_ARGUMENT_CHARS;
+    /** Storage bound of the canonical arguments (V43); a single adapter may allow more than the default. */
+    public static final int MAX_STORED_ARGUMENTS_JSON = 48_000;
 
     /**
      * SQL-Bedingung „Generation noch gültig“ für eine Karte des Chats {@code ?} und der Frage
@@ -73,9 +76,14 @@ public class ToolCallStore {
 
     /** Kanonischer JSON-Text der Argumente oder {@code null}, wenn kein Objekt bzw. zu groß. Nie Ersatzwerte. */
     public String canonical(JsonNode arguments) {
+        return canonical(arguments, MAX_ARGUMENTS_JSON);
+    }
+
+    /** Like {@link #canonical(JsonNode)} with the tool's own limit (never above {@link #MAX_STORED_ARGUMENTS_JSON}). */
+    public String canonical(JsonNode arguments, int limit) {
         if (arguments == null || !arguments.isObject()) return null;
         String text = mapper.writeValueAsString(arguments);
-        return text.length() > MAX_ARGUMENTS_JSON ? null : text;
+        return text.length() > Math.min(limit, MAX_STORED_ARGUMENTS_JSON) ? null : text;
     }
 
     /**
@@ -108,7 +116,7 @@ public class ToolCallStore {
                                 String argumentsJson, Status status, boolean needsConfirmation, String error, Instant now,
                                 Long parentCallId,boolean disclosureConfirmation,boolean privateArguments) {
         if (privateArguments && status != Status.PENDING && status != Status.RUNNING) argumentsJson = null;
-        if (argumentsJson != null && argumentsJson.length() > MAX_ARGUMENTS_JSON) {
+        if (argumentsJson != null && argumentsJson.length() > MAX_STORED_ARGUMENTS_JSON) {
             throw new IllegalArgumentException("arguments too large to store exactly");
         }
         if ((status == Status.PENDING || status == Status.RUNNING) && argumentsJson == null) {

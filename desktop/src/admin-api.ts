@@ -49,7 +49,7 @@ export interface AdminModel {
   toolDefaults: string[] | null;
 }
 
-export const MODEL_TOOL_KINDS = ["knowledge", "attachments", "web", "mcp", "openapi", "ask", "chats", "time", "tasks", "memory"] as const;
+export const MODEL_TOOL_KINDS = ["knowledge", "attachments", "web", "mcp", "openapi", "ask", "chats", "time", "tasks", "memory", "code"] as const;
 
 export interface ConnectionTestOutcomeView {
   reachable: boolean;

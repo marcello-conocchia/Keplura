@@ -3,6 +3,12 @@
 // Values that are user data (file names, people) never match these keys.
 
 export const SERVER_EN: Record<string, string> = {
+  // TU-07e1 code interpreter
+  "Ausführung nicht abgeschlossen.": "Execution not completed.",
+  "Ausführung abgebrochen.": "Execution cancelled.",
+  "Die App der Person ist für die Ausführung nicht erreichbar. Der Code wurde nicht ausgeführt.": "The person's app cannot be reached for the execution. The code was not run.",
+  "Der Code-Interpreter ist nicht freigegeben. Der Code wurde nicht ausgeführt.": "The code interpreter is not enabled. The code was not run.",
+  "Code-Interpreter": "Code interpreter",
   // TU-03a bounded read followups
   "Der Chat wurde weitergeführt oder gestoppt. Das Werkzeug wurde nicht aufgerufen.": "The chat continued or was stopped. The tool was not called.",
   "Nach dem fehlgeschlagenen Aufruf werden keine weiteren Werkzeuge ausgeführt.": "No more tools are run after the failed call.",

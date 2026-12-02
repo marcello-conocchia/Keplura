@@ -20,19 +20,24 @@ public class ToolSettingsController {
     public record Boundary(long serverId,String name,boolean internal,String kind) { }
     /** {@code webSearchAvailable}: a search provider is configured by the platform admin (TU-04d). */
     /** {@code chatToolsEnabled}: chat search, time and chat task tools (TU-07a, d); {@code memoryEnabled}: personal memory (TU-07b). */
+    /** {@code codeInterpreterEnabled}: code runs in the person's app (TU-07e1). */
     public record Settings(boolean knowledgeEnabled,boolean webSearchEnabled,boolean webSearchAvailable,List<Boundary> servers,
-                           boolean chatToolsEnabled,boolean memoryEnabled) {
+                           boolean chatToolsEnabled,boolean memoryEnabled,boolean codeInterpreterEnabled) {
         public Settings(boolean knowledgeEnabled,boolean webSearchEnabled,boolean webSearchAvailable,List<Boundary> servers) {
-            this(knowledgeEnabled,webSearchEnabled,webSearchAvailable,servers,false,false);
+            this(knowledgeEnabled,webSearchEnabled,webSearchAvailable,servers,false,false,false);
         }
     }
     public record Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind,Boolean chatToolsEnabled,
-                        Boolean memoryEnabled) {
+                        Boolean memoryEnabled,Boolean codeInterpreterEnabled) {
+        public Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind,Boolean chatToolsEnabled,
+                     Boolean memoryEnabled) {
+            this(knowledgeEnabled,webSearchEnabled,serverId,internal,kind,chatToolsEnabled,memoryEnabled,null);
+        }
         public Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind) {
-            this(knowledgeEnabled,webSearchEnabled,serverId,internal,kind,null,null);
+            this(knowledgeEnabled,webSearchEnabled,serverId,internal,kind,null,null,null);
         }
         public Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal) {
-            this(knowledgeEnabled,webSearchEnabled,serverId,internal,null,null,null);
+            this(knowledgeEnabled,webSearchEnabled,serverId,internal,null,null,null,null);
         }
     }
     private final JdbcTemplate jdbc;
@@ -68,13 +73,13 @@ public class ToolSettingsController {
     @GetMapping
     public Settings get(@PathVariable long orgId,HttpServletRequest request) {
         owner(orgId,request);
-        var flags=jdbc.query("select knowledge_enabled,web_search_enabled,chat_tools_enabled,memory_enabled from org_tool_setting where org_id=?",
-                (rs,n)->new boolean[]{rs.getBoolean(1),rs.getBoolean(2),rs.getBoolean(3),rs.getBoolean(4)},orgId);
+        var flags=jdbc.query("select knowledge_enabled,web_search_enabled,chat_tools_enabled,memory_enabled,code_interpreter_enabled from org_tool_setting where org_id=?",
+                (rs,n)->new boolean[]{rs.getBoolean(1),rs.getBoolean(2),rs.getBoolean(3),rs.getBoolean(4),rs.getBoolean(5)},orgId);
         boolean available=false;
         try { available=webSearch!=null && webSearch.enabled(); }
         catch(RuntimeException unreadable) { /* shown as unavailable; the tool itself fails closed */ }
         return new Settings(!flags.isEmpty() && flags.getFirst()[0],!flags.isEmpty() && flags.getFirst()[1],available,boundaries(orgId),
-                !flags.isEmpty() && flags.getFirst()[2],!flags.isEmpty() && flags.getFirst()[3]);
+                !flags.isEmpty() && flags.getFirst()[2],!flags.isEmpty() && flags.getFirst()[3],!flags.isEmpty() && flags.getFirst()[4]);
     }
     @PutMapping
     @Transactional
@@ -108,6 +113,14 @@ public class ToolSettingsController {
             if(builtinSwitch(orgId,"memory_enabled","memory_revision",input.memoryEnabled())) {
                 audit(orgId,userId,null,"memory",input.memoryEnabled());
                 cancelPending(orgId,List.of(MemoryToolAdapter.KIND));
+            }
+        }
+        if(input.codeInterpreterEnabled()!=null) {
+            if(builtinSwitch(orgId,"code_interpreter_enabled","code_interpreter_revision",input.codeInterpreterEnabled())) {
+                audit(orgId,userId,null,"code_interpreter",input.codeInterpreterEnabled());
+                cancelPending(orgId,List.of(CodeInterpreterToolAdapter.KIND));
+                // TU-07e1: jobs still waiting for the app end now; a later result is refused.
+                new CodeExecutionStore(jdbc).cancelOrg(orgId,Instant.now());
             }
         }
         if(input.serverId()!=null && input.internal()!=null) {

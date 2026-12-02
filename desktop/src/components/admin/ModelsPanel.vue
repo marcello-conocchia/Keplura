@@ -79,6 +79,7 @@ function toolKindLabel(kind: string) {
     case "time": return tr("Uhrzeit und Datumsrechnung");
     case "tasks": return tr("Aufgabenlisten im Chat");
     case "memory": return tr("Persönliches Gedächtnis");
+    case "code": return tr("Code-Interpreter");
     default: return tr("Rückfragen an die Person");
   }
 }

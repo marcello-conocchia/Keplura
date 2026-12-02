@@ -166,6 +166,27 @@ desktop/src-tauri/target/debug/bundle/deb/Keplura_0.1.0_amd64.deb`
 (package `intra-core` 0.1.0 amd64; contains the ELF binary at `usr/bin/keplura-desktop`
 and the app icons).
 
+### Pyodide bundle for the code interpreter (TU-07e1)
+
+The client-side code interpreter ships a pinned Pyodide inside the app and the
+server's web bundle; nothing is loaded from a CDN at runtime. The pin list is
+`desktop/pyodide/pyodide.lock.json` (Pyodide 314.0.8, Python 3.14.2, release
+archive sha256, per-file sha256 and size). Contents: numpy, pandas, matplotlib,
+scipy, sympy, regex, pytz, openpyxl, python-docx, python-pptx plus their
+dependencies (lxml, pillow, fonttools, contourpy, kiwisolver, cycler, pyparsing,
+packaging, python-dateutil, six, mpmath, typing-extensions, et-xmlfile,
+xlsxwriter) and the stdlib — about 53 MB. The five pure-Python wheels not in
+the Pyodide release (openpyxl, et-xmlfile, python-docx, python-pptx, xlsxwriter)
+come from PyPI with pinned sha256. No micropip.
+
+`npm run build` runs `node pyodide/fetch-pyodide.cjs` (downloads once into
+`desktop/pyodide/.cache` or `$KEPLURA_PYODIDE_CACHE`, verifies every checksum,
+copies into `public/pyodide/<version>/`, git-ignored) and `--check` (build check:
+pinned files only, matching checksums, no external URL in `src/code-sandbox`).
+Needs `curl` and `tar` with bzip2. The app verifies every file's sha256 again
+before handing it to the sandbox. Browser tests: `node e2e/code_sandbox_e2e.cjs`
+(part of `scripts/ci-local.sh`, stage desktop).
+
 Icons: generated once with `npx tauri icon <1024x1024 source png>`; only the
 desktop-relevant outputs are committed under `desktop/src-tauri/icons/`
 (android/ios trees removed — this app ships desktop only).

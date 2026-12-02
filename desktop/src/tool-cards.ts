@@ -33,8 +33,8 @@ export interface ToolCallCard {
   mayContainInternal?: boolean;
   sourceUnavailable?: boolean;
   sourceTemporarilyUnavailable?: boolean;
-  /** TU-05d: "QUESTION" = a question to the person (answer instead of execute). */
-  kind?: "TOOL" | "QUESTION";
+  /** TU-05d: "QUESTION" = a question to the person (answer instead of execute); TU-07e1: "CODE" = runs in this app. */
+  kind?: "TOOL" | "QUESTION" | "CODE";
   /** TU-05d: the question as stored; null when the inputs are no longer kept. */
   question?: { text: string; options: string[]; freeText: boolean } | null;
   /** TU-06d: verified files/images of the result (bytes only via the owner-checked download). */

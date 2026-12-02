@@ -65,6 +65,20 @@ public interface ToolAdapter {
         return new Result(invoke(context, tool, arguments, promptMessageId), List.of());
     }
 
+    /** Longest canonical argument JSON this adapter accepts (TU-07e1: code needs more than the default). */
+    default int maxArgumentChars() { return ToolExecutionService.MAX_ARGUMENT_CHARS; }
+
+    /** Longest result text for the model and the card, including file notes. */
+    default int maxResultChars() { return ToolExecutionService.MAX_RESULT_CHARS; }
+
+    /**
+     * Like {@link #invokeWithArtifacts}, with the card that was created for this call (TU-07e1: a client job is bound
+     * to it). The card comes from the central service, never from model arguments.
+     */
+    default Result invokeForCard(ToolContext context, ToolDefinition tool, JsonNode arguments, ToolCallStore.Row card) {
+        return invokeWithArtifacts(context, tool, arguments, card.promptMessageId());
+    }
+
     /** Reference-only adapters never persist private excerpts in cards or loop checkpoints. */
     default boolean referencesOnly() { return false; }
 
