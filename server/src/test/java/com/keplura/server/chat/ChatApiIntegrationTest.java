@@ -867,6 +867,39 @@ class ChatApiIntegrationTest {
         assertThat(jdbc.queryForObject("select count(*) from tool_admin_event where org_id=?",Integer.class,Long.valueOf(a[1]))).isEqualTo(1);
     }
 
+    @Test void switchingBuiltinToolsOffCancelsTheirPendingCards() { // TU-07 C8
+        var a=fixtureChain(false);
+        long org=Long.valueOf(a[1]), space=Long.valueOf(a[2]);
+        long owner=jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'",Long.class,org);
+        long chat=Long.valueOf(createConversation(a[0],a[1],a[2],Map.of()));
+        String path="/api/v1/orgs/"+org+"/tools/settings";
+        assertThat(exchange("PUT",path,a[0],Map.of("chatToolsEnabled",true,"memoryEnabled",true)).getStatusCode().value()).isEqualTo(200);
+        for(String kind:List.of("chats","time","tasks","memory","mcp")) {
+            jdbc.update("""
+                    insert into tool_call(public_id, conversation_id, user_id, org_id, space_id, adapter, tool_id, function_name, tool_name,
+                      source_name, risk, definition_hash, status, needs_confirmation, created_at)
+                    values (?,?,?,?,?,?,?,'f','t','Quelle','CRITICAL','h','PENDING',true,current_timestamp)""",
+                    java.util.UUID.randomUUID().toString(),chat,owner,org,space,kind,kind+":"+org+":t");
+        }
+        java.util.function.Function<String,String> status=kind -> jdbc.queryForObject("select status from tool_call where adapter=?",String.class,kind);
+        assertThat(exchange("PUT",path,a[0],Map.of("chatToolsEnabled",false)).getStatusCode().value()).isEqualTo(200);
+        assertThat(List.of("chats","time","tasks","memory","mcp")).extracting(status).containsExactly("CANCELLED","CANCELLED","CANCELLED","PENDING","PENDING");
+        assertThat(exchange("PUT",path,a[0],Map.of("memoryEnabled",false)).getStatusCode().value()).isEqualTo(200);
+        assertThat(List.of("memory","mcp")).extracting(status).containsExactly("CANCELLED","PENDING");
+    }
+
+    @Test void deletingTheOrganizationDeletesItsMemory() { // TU-07b C9
+        var a=fixtureChain(false); var b=fixtureChain(false);
+        long org=Long.valueOf(a[1]), other=Long.valueOf(b[1]);
+        long owner=jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'",Long.class,org);
+        jdbc.update("insert into membership(org_id,user_id,role,created_at) values(?,?,'MEMBER',current_timestamp)",other,owner);
+        jdbc.update("insert into user_memory(org_id,user_id,content,created_at,updated_at) values(?,?,'GONE_WITH_ORG',current_timestamp,current_timestamp)",org,owner);
+        jdbc.update("insert into user_memory(org_id,user_id,content,created_at,updated_at) values(?,?,'OTHER_ORG_STAYS',current_timestamp,current_timestamp)",other,owner);
+        assertThat(exchange("DELETE","/api/v1/orgs/"+org,a[0],null).getStatusCode().value()).isEqualTo(204);
+        assertThat(jdbc.queryForList("select content from user_memory where user_id=?",String.class,owner)).containsExactly("OTHER_ORG_STAYS");
+        jdbc.update("delete from user_memory where user_id=?",owner); // other tests count all entries
+    }
+
     @Test void memoryApiShowsOnlyOwnEntriesAndLeavingDeletesThem() { // TU-07b C1, C9
         var a=fixtureChain(false); var b=fixtureChain(false);
         long org=Long.valueOf(a[1]);

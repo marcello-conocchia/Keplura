@@ -19,7 +19,7 @@ public class ToolSettingsController {
     /** {@code kind}: {@code mcp} or {@code openapi} (TU-06a); server ids are only unique within one kind. */
     public record Boundary(long serverId,String name,boolean internal,String kind) { }
     /** {@code webSearchAvailable}: a search provider is configured by the platform admin (TU-04d). */
-    /** {@code chatToolsEnabled}: chat search and time tools (TU-07a). */
+    /** {@code chatToolsEnabled}: chat search, time and chat task tools (TU-07a, d); {@code memoryEnabled}: personal memory (TU-07b). */
     public record Settings(boolean knowledgeEnabled,boolean webSearchEnabled,boolean webSearchAvailable,List<Boundary> servers,
                            boolean chatToolsEnabled,boolean memoryEnabled) {
         public Settings(boolean knowledgeEnabled,boolean webSearchEnabled,boolean webSearchAvailable,List<Boundary> servers) {
@@ -101,7 +101,7 @@ public class ToolSettingsController {
             // Own revision: chat search and time never change (or cancel) the other switches.
             if(builtinSwitch(orgId,"chat_tools_enabled","chat_tools_revision",input.chatToolsEnabled())) {
                 audit(orgId,userId,null,"chat_tools",input.chatToolsEnabled());
-                cancelPending(orgId,List.of(ChatHistoryToolAdapter.KIND,TimeToolAdapter.KIND));
+                cancelPending(orgId,List.of(ChatHistoryToolAdapter.KIND,TimeToolAdapter.KIND,ChatTaskToolAdapter.KIND));
             }
         }
         if(input.memoryEnabled()!=null) {

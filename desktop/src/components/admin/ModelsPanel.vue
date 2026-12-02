@@ -75,6 +75,10 @@ function toolKindLabel(kind: string) {
     case "web": return tr("Websuche und Webseitenabruf");
     case "mcp": return tr("MCP-Werkzeuge");
     case "openapi": return tr("OpenAPI-Werkzeuge");
+    case "chats": return tr("Suche in eigenen früheren Chats");
+    case "time": return tr("Uhrzeit und Datumsrechnung");
+    case "tasks": return tr("Aufgabenlisten im Chat");
+    case "memory": return tr("Persönliches Gedächtnis");
     default: return tr("Rückfragen an die Person");
   }
 }
