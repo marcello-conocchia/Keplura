@@ -178,6 +178,8 @@ public class OrgService {
         // TU-06b: personal OAuth connections never outlive the organization.
         jdbc.update("delete from tool_oauth_flow where org_id = ?", orgId);
         jdbc.update("delete from tool_oauth_connection where org_id = ?", orgId);
+        // TU-07b: personal memory never outlives the organization.
+        jdbc.update("delete from user_memory where org_id = ?", orgId);
         organizationRepository.delete(org);
         organizationRepository.flush();
     }
@@ -204,6 +206,8 @@ public class OrgService {
         // TU-06b: whoever leaves (or is removed) loses their personal connections of this organization at once.
         jdbc.update("delete from tool_oauth_flow where user_id = ? and org_id = ?", memberUserId, orgId);
         jdbc.update("delete from tool_oauth_connection where user_id = ? and org_id = ?", memberUserId, orgId);
+        // TU-07b: whoever leaves loses their memory of this organization at once.
+        jdbc.update("delete from user_memory where user_id = ? and org_id = ?", memberUserId, orgId);
     }
 
     private OrgMembership requireOwner(Long callerUserId, Long orgId) {

@@ -851,6 +851,75 @@ class ChatApiIntegrationTest {
         assertThat(jdbc.queryForObject("select count(*) from tool_admin_event where org_id=?",Integer.class,Long.valueOf(a[1]))).isEqualTo(1);
     }
 
+    @Test void chatToolSwitchIsOwnerOnlyAuditedAndSeparateFromKnowledge() { // TU-07a C8
+        var a=fixtureChain(false); var b=fixtureChain(false);
+        String path="/api/v1/orgs/"+a[1]+"/tools/settings";
+        assertThat(exchange("GET",path,a[0],null).getBody()).contains("\"chatToolsEnabled\":false");
+        long member=jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'",Long.class,Long.valueOf(b[1]));
+        jdbc.update("insert into membership(org_id,user_id,role,created_at) values(?,?,'MEMBER',current_timestamp)",Long.valueOf(a[1]),member);
+        assertThat(exchange("PUT",path,b[0],Map.of("chatToolsEnabled",true)).getStatusCode().value()).isEqualTo(403);
+        var on=exchange("PUT",path,a[0],Map.of("chatToolsEnabled",true));
+        assertThat(on.getStatusCode().value()).isEqualTo(200);
+        assertThat(on.getBody()).contains("\"chatToolsEnabled\":true","\"knowledgeEnabled\":false");
+        assertThat(jdbc.queryForObject("select chat_tools_revision from org_tool_setting where org_id=?",Long.class,Long.valueOf(a[1]))).isEqualTo(1L);
+        assertThat(jdbc.queryForList("select action from tool_admin_event where org_id=?",String.class,Long.valueOf(a[1]))).containsExactly("chat_tools");
+        assertThat(exchange("PUT",path,a[0],Map.of("chatToolsEnabled",true)).getStatusCode().value()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("select count(*) from tool_admin_event where org_id=?",Integer.class,Long.valueOf(a[1]))).isEqualTo(1);
+    }
+
+    @Test void switchingBuiltinToolsOffCancelsTheirPendingCards() { // TU-07 C8
+        var a=fixtureChain(false);
+        long org=Long.valueOf(a[1]), space=Long.valueOf(a[2]);
+        long owner=jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'",Long.class,org);
+        long chat=Long.valueOf(createConversation(a[0],a[1],a[2],Map.of()));
+        String path="/api/v1/orgs/"+org+"/tools/settings";
+        assertThat(exchange("PUT",path,a[0],Map.of("chatToolsEnabled",true,"memoryEnabled",true)).getStatusCode().value()).isEqualTo(200);
+        for(String kind:List.of("chats","time","tasks","memory","mcp")) {
+            jdbc.update("""
+                    insert into tool_call(public_id, conversation_id, user_id, org_id, space_id, adapter, tool_id, function_name, tool_name,
+                      source_name, risk, definition_hash, status, needs_confirmation, created_at)
+                    values (?,?,?,?,?,?,?,'f','t','Quelle','CRITICAL','h','PENDING',true,current_timestamp)""",
+                    java.util.UUID.randomUUID().toString(),chat,owner,org,space,kind,kind+":"+org+":t");
+        }
+        java.util.function.Function<String,String> status=kind -> jdbc.queryForObject("select status from tool_call where adapter=?",String.class,kind);
+        assertThat(exchange("PUT",path,a[0],Map.of("chatToolsEnabled",false)).getStatusCode().value()).isEqualTo(200);
+        assertThat(List.of("chats","time","tasks","memory","mcp")).extracting(status).containsExactly("CANCELLED","CANCELLED","CANCELLED","PENDING","PENDING");
+        assertThat(exchange("PUT",path,a[0],Map.of("memoryEnabled",false)).getStatusCode().value()).isEqualTo(200);
+        assertThat(List.of("memory","mcp")).extracting(status).containsExactly("CANCELLED","PENDING");
+    }
+
+    @Test void deletingTheOrganizationDeletesItsMemory() { // TU-07b C9
+        var a=fixtureChain(false); var b=fixtureChain(false);
+        long org=Long.valueOf(a[1]), other=Long.valueOf(b[1]);
+        long owner=jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'",Long.class,org);
+        jdbc.update("insert into membership(org_id,user_id,role,created_at) values(?,?,'MEMBER',current_timestamp)",other,owner);
+        jdbc.update("insert into user_memory(org_id,user_id,content,created_at,updated_at) values(?,?,'GONE_WITH_ORG',current_timestamp,current_timestamp)",org,owner);
+        jdbc.update("insert into user_memory(org_id,user_id,content,created_at,updated_at) values(?,?,'OTHER_ORG_STAYS',current_timestamp,current_timestamp)",other,owner);
+        assertThat(exchange("DELETE","/api/v1/orgs/"+org,a[0],null).getStatusCode().value()).isEqualTo(204);
+        assertThat(jdbc.queryForList("select content from user_memory where user_id=?",String.class,owner)).containsExactly("OTHER_ORG_STAYS");
+        jdbc.update("delete from user_memory where user_id=?",owner); // other tests count all entries
+    }
+
+    @Test void memoryApiShowsOnlyOwnEntriesAndLeavingDeletesThem() { // TU-07b C1, C9
+        var a=fixtureChain(false); var b=fixtureChain(false);
+        long org=Long.valueOf(a[1]);
+        long owner=jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'",Long.class,org);
+        long member=jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'",Long.class,Long.valueOf(b[1]));
+        jdbc.update("insert into membership(org_id,user_id,role,created_at) values(?,?,'MEMBER',current_timestamp)",org,member);
+        jdbc.update("insert into user_memory(org_id,user_id,content,created_at,updated_at) values(?,?,'OWNER_ENTRY',current_timestamp,current_timestamp)",org,owner);
+        jdbc.update("insert into user_memory(org_id,user_id,content,created_at,updated_at) values(?,?,'MEMBER_ENTRY',current_timestamp,current_timestamp)",org,member);
+        long ownerEntry=jdbc.queryForObject("select id from user_memory where content='OWNER_ENTRY'",Long.class);
+        String path="/api/v1/orgs/"+org+"/memories";
+        assertThat(exchange("GET",path,b[0],null).getBody()).contains("MEMBER_ENTRY").doesNotContain("OWNER_ENTRY");
+        assertThat(exchange("DELETE",path+"/"+ownerEntry,b[0],null).getStatusCode().value()).isEqualTo(404);
+        assertThat(exchange("GET","/api/v1/orgs/"+b[1]+"/memories",a[0],null).getStatusCode().value()).isEqualTo(404);
+        assertThat(jdbc.queryForObject("select count(*) from user_memory",Integer.class)).isEqualTo(2);
+        assertThat(exchange("DELETE","/api/v1/orgs/"+org+"/members/"+member,a[0],null).getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(jdbc.queryForList("select content from user_memory",String.class)).containsExactly("OWNER_ENTRY");
+        assertThat(exchange("DELETE",path+"/"+ownerEntry,a[0],null).getStatusCode().value()).isEqualTo(204);
+        assertThat(jdbc.queryForObject("select count(*) from user_memory",Integer.class)).isZero();
+    }
+
     @Test void chatToolSelectionIsOwnerOnlyCsrfProtectedAndRestoredOverHttp() {
         var owner = fixtureChain(true);
         var other = fixtureChain(false);

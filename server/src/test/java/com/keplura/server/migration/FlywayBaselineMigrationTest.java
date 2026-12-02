@@ -85,7 +85,8 @@ class FlywayBaselineMigrationTest {
         // V36 also stores the MCP auth mode explicitly (personal mode fails closed without a client).
         // V37 (TU-06d) adds the verified image/file results of tool calls (cascade with the card).
         // V38 binds the OAuth return address to its flow.
-        assertThat(result.migrationsExecuted).isEqualTo(38);
+        // V40 (TU-07a) chat tools switch, V41 (TU-07b) user_memory, V42 (TU-07d) chat_task — all additive.
+        assertThat(result.migrationsExecuted).isEqualTo(41);
 
         JdbcTemplate jdbc = new JdbcTemplate(ds);
         assertThat(jdbc.queryForList("SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name <> 'flyway_schema_history'", String.class))
@@ -97,7 +98,7 @@ class FlywayBaselineMigrationTest {
                         "user_principal", "kb_document_acl", "directory_connection",
                         "data_source", "data_source_file",
                         "quality_question", "quality_run", "quality_result", "prompt_template",
-                        "chat_conversation_kb", "chat_attachment", "web_search_settings", "mcp_server",
+                        "chat_conversation_kb", "chat_attachment", "web_search_settings", "mcp_server", "user_memory", "chat_task",
                         "mcp_server_space", "mcp_call_log", "tool_call_log", "tool_call", "tool_call_stop",
                         "tool_question", "tool_execution_guard", "org_tool_setting", "mcp_org_boundary", "tool_admin_event",
                         "openapi_server", "openapi_server_space", "openapi_org_boundary",
@@ -185,7 +186,7 @@ class FlywayBaselineMigrationTest {
         assertThat(jdbc.queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
                 String.class))
-                .containsExactly("1", "2", "3", "4", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39");
+                .containsExactly("1", "2", "3", "4", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "40", "41", "42");
         // M4b: both chat tables have identity PKs, the citation blob and status
         // are NOT NULL (an assistant row without an honest end state must be
         // impossible at the schema level), and the list-read index exists.

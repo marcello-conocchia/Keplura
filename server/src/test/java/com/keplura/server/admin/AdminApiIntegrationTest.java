@@ -263,6 +263,15 @@ class AdminApiIntegrationTest {
         assertThat((Object) JsonPath.read(saved.getBody(), "$.toolDefaults")).asString().contains("knowledge", "web");
         assertThat(models.findById(chat).orElseThrow().getToolDefaultsJson()).isEqualTo("[\"knowledge\",\"web\"]");
 
+        // TU-07: the built-in chat, time, task and memory tools are selectable defaults too.
+        assertThat(com.keplura.server.admin.AdminModelService.TOOL_KINDS).contains(com.keplura.server.tool.ChatHistoryToolAdapter.KIND,
+                com.keplura.server.tool.TimeToolAdapter.KIND, com.keplura.server.tool.ChatTaskToolAdapter.KIND,
+                com.keplura.server.tool.MemoryToolAdapter.KIND);
+        ResponseEntity<String> builtin = putTools(chat, "{\"toolUse\":\"AUTO\",\"toolDefaults\":[\"chats\",\"time\",\"tasks\",\"memory\"]}",
+                adminCookies, adminCsrf);
+        assertThat(builtin.getStatusCode().value()).isEqualTo(200);
+        assertThat(models.findById(chat).orElseThrow().getToolDefaultsJson()).isEqualTo("[\"chats\",\"memory\",\"tasks\",\"time\"]");
+
         ResponseEntity<String> off = putTools(chat, "{\"toolUse\":\"OFF\",\"toolDefaults\":null}", adminCookies, adminCsrf);
         assertThat((Object) JsonPath.read(off.getBody(), "$.toolUse")).isEqualTo("OFF");
         assertThat(models.findById(chat).orElseThrow().getToolDefaultsJson()).isNull();

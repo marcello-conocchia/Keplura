@@ -114,9 +114,9 @@ export interface McpServer {
 }
 const MCP = "/api/v1/admin/mcp-servers";
 export const listMcpServers = () => call<McpServer[]>("GET", MCP);
-export interface OrgToolSettings { knowledgeEnabled: boolean; webSearchEnabled: boolean; webSearchAvailable: boolean; servers: {serverId: number; name: string; internal: boolean; kind: "mcp" | "openapi"}[] }
+export interface OrgToolSettings { knowledgeEnabled: boolean; webSearchEnabled: boolean; chatToolsEnabled: boolean; memoryEnabled: boolean; webSearchAvailable: boolean; servers: {serverId: number; name: string; internal: boolean; kind: "mcp" | "openapi"}[] }
 export const getOrgToolSettings = (orgId: number) => call<OrgToolSettings>("GET", `/api/v1/orgs/${orgId}/tools/settings`);
-export const updateOrgToolSettings = (orgId: number,input: {knowledgeEnabled?: boolean; webSearchEnabled?: boolean; serverId?: number; internal?: boolean; kind?: "mcp" | "openapi"}) =>
+export const updateOrgToolSettings = (orgId: number,input: {knowledgeEnabled?: boolean; webSearchEnabled?: boolean; chatToolsEnabled?: boolean; memoryEnabled?: boolean; serverId?: number; internal?: boolean; kind?: "mcp" | "openapi"}) =>
   call<OrgToolSettings>("PUT", `/api/v1/orgs/${orgId}/tools/settings`, input);
 export const createMcpServer = (input: { name: string; url: string; token: string | null; bridge?: boolean }) => call<McpServer>("POST", MCP, input, 60000);
 export const updateMcpServer = (id: number, input: { name?: string; url?: string; token?: string | null; bridge?: boolean; enabled?: boolean; enabledTools?: string[]; allSpaces?: boolean; spaceIds?: number[]; toolRisks?: Record<string, ToolRisk | ""> }) =>
