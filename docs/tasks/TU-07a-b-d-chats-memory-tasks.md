@@ -55,6 +55,7 @@ Vergleich: Open WebUI `create_tasks`, `update_task`.
 
 - Mit beiden Schaltern hat der Katalog mehr als 12 Werkzeuge. Dann gilt wie seit TU-05c die Werkzeugsuche: Das Modell schaltet Werkzeuge zuerst mit `tool_search` frei.
 - Die PostgreSQL-Probe `BuiltinToolsPostgresProbeTest` lief am 30.11.2026 grün gegen PostgreSQL 16 (pgvector/pgvector:pg16), zusammen mit der bestehenden `AttachmentPostgresProbeTest`.
+- Prüfrunde 1: Die Obergrenzen für Gedächtnis und Aufgaben sperren zuerst die Mitgliedschaft bzw. den Chat und zählen dann in derselben Transaktion. Die Probe prüft das seit 02.12.2026 mit parallelen Aufrufen gegen PostgreSQL 16 (grün).
 
 ## Non-Goals
 

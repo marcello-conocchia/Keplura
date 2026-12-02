@@ -144,6 +144,36 @@ class ChatToolLoopTest {
         assertThat(execution.cards(1L,1L,1L)).allMatch(c -> c.promptMessageId()==1L);
     }
 
+    @Test void confirmedMemoryDeleteKeepsTheEarlierListReadableAndTheAnswerResumes() throws Exception { // TU-07b
+        jdbc.update("insert into org_tool_setting(org_id,memory_enabled,memory_revision) values(1,true,1)");
+        jdbc.update("insert into user_memory(id,org_id,user_id,content,created_at,updated_at) values(10,1,1,'Antworten bitte kurz',current_timestamp,current_timestamp)");
+        execution = new ToolExecutionService(jdbc, List.of(new MemoryToolAdapter(jdbc)), new ToolAuditLog(jdbc));
+        loop = new ChatToolLoop(execution, gateway);
+        script = (i,b) -> i==0 ? plan(call("memory_list","{}"),call("memory_delete","{\"memoryId\":10}")) : answer("Waiting");
+        text();
+        var pending = execution.cards(1L,1L,1L).stream().filter(c -> c.tool().equals("memory_delete")).findFirst().orElseThrow();
+        assertThat(pending.status()).isEqualTo("PENDING");
+        var done = (ToolExecutionService.Decision.Done) execution.decide(1L,1L,1L,pending.id(),true);
+        assertThat(jdbc.queryForObject("select count(*) from user_memory",Integer.class)).isZero();
+        // The list card now names an entry that is gone; it stays readable instead of closing the question.
+        var list = execution.cards(1L,1L,1L).stream().filter(c -> c.tool().equals("memory_list")).findFirst().orElseThrow();
+        assertThat(list.sourceUnavailable()).isFalse();
+        assertThat(list.result()).contains("Eintrag 10 nicht mehr vorhanden").doesNotContain("Antworten bitte kurz");
+        assertThat(done.continuationToken()).isNotNull();
+        script = (i,b) -> {
+            assertThat(b.path("messages").toString()).contains("Eintrag 10 nicht mehr vorhanden", "bestätigt");
+            return answer("Eintrag entfernt");
+        };
+        assertThat(resume(done)).contains("Eintrag entfernt");
+        // A former member still reads nothing: membership, not the single entry, decides readability.
+        var memory = new MemoryToolAdapter(jdbc);
+        var former = new ToolContext(1L,1L,1L,1L);
+        var tool = memory.definitionsFor(former).getFirst();
+        assertThat(memory.resolve(former,tool,"[{\"memoryId\":10}]").complete()).isTrue();
+        jdbc.update("delete from membership where org_id=1 and user_id=1");
+        assertThat(memory.resolve(former,tool,"[{\"memoryId\":10}]").complete()).isFalse();
+    }
+
     @Test void rejectedResultResumesWithoutExecutingTheCriticalAction() throws Exception {
         var done = decide(false);
         script = (i,b) -> {

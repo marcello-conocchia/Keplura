@@ -13,8 +13,9 @@ import java.util.concurrent.ThreadLocalRandom;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * PostgreSQL probe for TU-07a, b and d: the chat search with {@code lower … like … escape}, the capped
- * insert-select statements for memory and tasks, and the cascade from a deleted chat to its task list.
+ * PostgreSQL probe for TU-07a, b and d: the chat search with {@code lower … like … escape}, the locked
+ * count-and-insert for memory and tasks (caps hold for concurrent calls under READ COMMITTED), the generated
+ * memory id, and the cascade from a deleted chat to its task list.
  *
  * <p>Opt-in: runs only with {@code KEPLURA_TEST_POSTGRES_URL} (plus {@code _USER}/{@code _PASSWORD}).
  */
@@ -38,7 +39,7 @@ class BuiltinToolsPostgresProbeTest {
     @Autowired private JdbcTemplate jdbc;
     @Autowired private ToolExecutionService service;
 
-    @Test void chatSearchMemoryAndTasksRunOnPostgres() {
+    @Test void chatSearchMemoryAndTasksRunOnPostgres() throws Exception {
         assertThat(jdbc.queryForObject("select version()", String.class)).startsWith("PostgreSQL");
         long base = 910_000_000L + ThreadLocalRandom.current().nextLong(1_000_000L) * 10;
         long org = base, space = base + 1, user = base + 2, current = base + 3, older = base + 4, prompt = base + 5;
@@ -68,8 +69,39 @@ class BuiltinToolsPostgresProbeTest {
         jdbc.update("update org_tool_setting set memory_enabled=true,memory_revision=1 where org_id=?", org);
         var memory = new MemoryToolAdapter(jdbc);
         var add = memory.definitionsFor(ctx).stream().filter(d -> d.toolName().equals("memory_add")).findFirst().orElseThrow();
-        memory.invoke(ctx, add, tools.jackson.databind.json.JsonMapper.builder().build().readTree("{\"content\":\"PG Eintrag\"}"));
+        var mapper = tools.jackson.databind.json.JsonMapper.builder().build();
+        String added = memory.invoke(ctx, add, mapper.readTree("{\"content\":\"PG Eintrag\"}"));
         assertThat(jdbc.queryForList("select content from user_memory where org_id=? and user_id=?", String.class, org, user)).containsExactly("PG Eintrag");
+        assertThat(mapper.readTree(added).get(0).path("memoryId").asLong())
+                .isEqualTo(jdbc.queryForObject("select id from user_memory where org_id=? and user_id=?", Long.class, org, user));
+
+        // Concurrent adds and task creates never pass the caps.
+        for (int i = 1; i < MemoryToolAdapter.MAX_ENTRIES - 1; i++)
+            jdbc.update("insert into user_memory(org_id,user_id,content,created_at,updated_at) values(?,?,?,current_timestamp,current_timestamp)", org, user, "fill " + i);
+        var tasks = new ChatTaskToolAdapter(jdbc);
+        var create = tasks.definitionsFor(ctx).stream().filter(d -> d.toolName().equals("task_create")).findFirst().orElseThrow();
+        for (int i = 2; i < ChatTaskToolAdapter.MAX_TASKS - 4; i++)
+            jdbc.update("insert into chat_task(conversation_id,position,title,status,created_at,updated_at) values(?,?,?,'open',current_timestamp,current_timestamp)", current, i, "t" + i);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var futures = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+        for (int i = 0; i < 8; i++) {
+            String content = "{\"content\":\"parallel " + i + "\"}";
+            String titles = "{\"titles\":[\"p" + i + "\",\"q" + i + "\"]}";
+            futures.add(pool.submit(() -> {
+                start.await();
+                try { memory.invoke(ctx, add, mapper.readTree(content)); } catch (ToolAdapter.ToolNotStartedException full) { /* cap */ }
+                try { tasks.invoke(ctx, create, mapper.readTree(titles)); } catch (ToolAdapter.ToolNotStartedException full) { /* cap */ }
+                return null;
+            }));
+        }
+        start.countDown();
+        for (var f : futures) f.get(60, java.util.concurrent.TimeUnit.SECONDS);
+        pool.shutdown();
+        assertThat(jdbc.queryForObject("select count(*) from user_memory where org_id=? and user_id=?", Integer.class, org, user))
+                .isEqualTo(MemoryToolAdapter.MAX_ENTRIES);
+        assertThat(jdbc.queryForObject("select count(*) from chat_task where conversation_id=?", Integer.class, current))
+                .isEqualTo(ChatTaskToolAdapter.MAX_TASKS);
 
         jdbc.update("delete from tool_call where org_id=?", org);
         jdbc.update("delete from chat_message where conversation_id in (?,?)", current, older);

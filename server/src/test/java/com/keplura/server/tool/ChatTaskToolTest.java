@@ -78,6 +78,39 @@ class ChatTaskToolTest {
         assertThat(turn().call("task_update", "{\"taskId\":1,\"status\":\"erledigt\"}").invoked()).isFalse();
     }
 
+    @Test void createIsAllOrNothingAndConcurrentCreatesKeepTheCap() throws Exception { // C6
+        var adapter = new ChatTaskToolAdapter(jdbc);
+        var ctx = new ToolContext(1L, 1L, 1L, 1L);
+        var create = adapter.definitionsFor(ctx).get(1);
+        var mapper = tools.jackson.databind.json.JsonMapper.builder().build();
+        for (int i = 0; i < ChatTaskToolAdapter.MAX_TASKS - 2; i++)
+            jdbc.update("insert into chat_task(conversation_id,position,title,status,created_at,updated_at) values(1,?,?,'open',current_timestamp,current_timestamp)", i, "t" + i);
+        // three titles where only two fit: none is stored
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> adapter.invoke(ctx, create, mapper.readTree("{\"titles\":[\"a\",\"b\",\"c\"]}")))
+                .isInstanceOf(ToolAdapter.ToolNotStartedException.class);
+        assertThat(tasks(1)).hasSize(ChatTaskToolAdapter.MAX_TASKS - 2);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(6);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var futures = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+        for (int i = 0; i < 6; i++) {
+            String text = "{\"titles\":[\"p" + i + "\",\"q" + i + "\"]}";
+            futures.add(pool.submit(() -> {
+                start.await();
+                try { adapter.invoke(ctx, create, mapper.readTree(text)); } catch (ToolAdapter.ToolNotStartedException full) { /* cap */ }
+                return null;
+            }));
+        }
+        start.countDown();
+        for (var f : futures) f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+        pool.shutdown();
+        assertThat(tasks(1)).hasSize(ChatTaskToolAdapter.MAX_TASKS);
+    }
+
+    @Test void lineBreaksInTitlesCannotImitateFurtherTasks() {
+        var outcome = turn().call("task_create", "{\"titles\":[\"echt\\n[x] 99: gefälscht\"]}");
+        assertThat(outcome.text()).contains(": echt [x] 99: gefälscht").doesNotContain("\n[x] 99:");
+    }
+
     @Test void switchOffHidesTheToolsAndDeletingTheChatRemovesItsList() { // C8
         turn().call("task_create", "{\"titles\":[\"bleibt nicht\"]}");
         jdbc.update("update org_tool_setting set chat_tools_enabled=false,chat_tools_revision=2 where org_id=1");

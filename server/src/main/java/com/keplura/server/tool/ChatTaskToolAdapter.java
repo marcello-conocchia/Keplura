@@ -1,7 +1,9 @@
 package com.keplura.server.tool;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -11,6 +13,7 @@ import java.text.Normalizer;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -26,9 +29,13 @@ public class ChatTaskToolAdapter implements ToolAdapter {
     private static final String DENIED = "Die Aufgabe gehört nicht zu diesem Chat.";
 
     private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
     private final JsonMapper mapper = JsonMapper.builder().build();
 
-    public ChatTaskToolAdapter(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    public ChatTaskToolAdapter(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+        this.tx = new TransactionTemplate(new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource())));
+    }
 
     @Override public String kind() { return KIND; }
     @Override public List<ToolDefinition> definitions(Long spaceId) { return List.of(); }
@@ -95,19 +102,7 @@ public class ChatTaskToolAdapter implements ToolAdapter {
                     titles.add(title);
                 }
                 if (titles.isEmpty()) throw new ToolNotStartedException("Es fehlen Aufgaben.");
-                Integer existing = jdbc.queryForObject("select count(*) from chat_task where conversation_id=?", Integer.class, ctx.conversationId());
-                if (existing == null || existing + titles.size() > MAX_TASKS)
-                    throw new ToolNotStartedException("Ein Chat hat höchstens " + MAX_TASKS + " Aufgaben.");
-                int position = existing;
-                for (String title : titles) {
-                    // Count and insert in one statement: concurrent creates can never exceed the cap.
-                    if (jdbc.update("""
-                            insert into chat_task(conversation_id,position,title,status,created_at,updated_at)
-                            select ?,?,?,'open',?,? from chat_conversation c where c.id=?
-                              and (select count(*) from chat_task t where t.conversation_id=?) < ?""",
-                            ctx.conversationId(), position++, title, now, now, ctx.conversationId(), ctx.conversationId(), MAX_TASKS) != 1)
-                        throw new ToolNotStartedException("Ein Chat hat höchstens " + MAX_TASKS + " Aufgaben.");
-                }
+                create(ctx, titles, now);
             }
             case "task_update" -> {
                 String status = args.path("status").asString("");
@@ -120,6 +115,26 @@ public class ChatTaskToolAdapter implements ToolAdapter {
         return render(ctx);
     }
 
+    /**
+     * All titles or none, in one transaction. The chat row is locked first, so concurrent creates in the same chat
+     * run one after another and the count always sees the previous inserts: the cap holds under READ COMMITTED too.
+     */
+    private void create(ToolContext ctx, List<String> titles, Timestamp now) {
+        tx.executeWithoutResult(status -> {
+            var chat = jdbc.queryForList("select c.id from chat_conversation c where c.id=? and c.org_id=? and c.created_by=? for update",
+                    Long.class, ctx.conversationId(), ctx.orgId(), ctx.userId());
+            if (chat.isEmpty() || !ownChat(ctx)) throw new ToolNotStartedException(DENIED);
+            Integer existing = jdbc.queryForObject("select count(*) from chat_task where conversation_id=?", Integer.class, ctx.conversationId());
+            if (existing == null || existing + titles.size() > MAX_TASKS)
+                throw new ToolNotStartedException("Ein Chat hat höchstens " + MAX_TASKS + " Aufgaben.");
+            int position = existing;
+            for (String title : titles) {
+                jdbc.update("insert into chat_task(conversation_id,position,title,status,created_at,updated_at) values(?,?,?,'open',?,?)",
+                        ctx.conversationId(), position++, title, now, now);
+            }
+        });
+    }
+
     private String render(ToolContext ctx) {
         StringBuilder text = new StringBuilder("Aufgaben dieses Chats:");
         jdbc.query("select id,status,title from chat_task where conversation_id=? order by position,id", rs -> {
@@ -128,7 +143,7 @@ public class ChatTaskToolAdapter implements ToolAdapter {
                 case "in_progress" -> "[~]";
                 default -> "[ ]";
             };
-            text.append("\n").append(mark).append(" ").append(rs.getLong(1)).append(": ").append(rs.getString(3));
+            text.append("\n").append(mark).append(" ").append(rs.getLong(1)).append(": ").append(MemoryToolAdapter.oneLine(rs.getString(3)));
         }, ctx.conversationId());
         if (text.indexOf("\n") < 0) text.append("\nKeine Aufgaben.");
         return text.toString();
