@@ -187,6 +187,15 @@ Needs `curl` and `tar` with bzip2. The app verifies every file's sha256 again
 before handing it to the sandbox. Browser tests: `node e2e/code_sandbox_e2e.cjs`
 (part of `scripts/ci-local.sh`, stage desktop).
 
+Licenses of the bundle (from each wheel's metadata, SPDX-normalised; not yet in the
+generated `docs/legal/THIRD_PARTY_LICENSES.md`): Pyodide MPL-2.0; Python stdlib
+PSF-2.0; numpy BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0; pandas,
+scipy, sympy, mpmath, lxml, contourpy, kiwisolver, cycler BSD-3-Clause;
+matplotlib Matplotlib License (PSF-based); pillow MIT-CMU; regex Apache-2.0 AND
+CNRI-Python; packaging Apache-2.0 OR BSD-2-Clause; python-dateutil Apache-2.0 /
+BSD-3-Clause dual; typing-extensions PSF-2.0; xlsxwriter BSD-2-Clause; pytz,
+six, pyparsing, fonttools, openpyxl, et-xmlfile, python-docx, python-pptx MIT.
+
 Icons: generated once with `npx tauri icon <1024x1024 source png>`; only the
 desktop-relevant outputs are committed under `desktop/src-tauri/icons/`
 (android/ios trees removed — this app ships desktop only).
