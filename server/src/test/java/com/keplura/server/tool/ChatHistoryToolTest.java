@@ -55,7 +55,7 @@ class ChatHistoryToolTest {
         conversation(5, 1, 1, 1, "Angebot Müller Titel");
         external = new External();
         service = new ToolExecutionService(jdbc, List.of(new ChatHistoryToolAdapter(jdbc),
-                new TimeToolAdapter(jdbc, Clock.fixed(Instant.parse("2026-11-30T10:15:30Z"), ZoneOffset.UTC)), external),
+                new TimeToolAdapter(jdbc, Clock.fixed(Instant.parse("2026-11-30T10:15:30Z"), ZoneOffset.UTC)), new ChatTaskToolAdapter(jdbc), external),
                 new ToolAuditLog(jdbc));
     }
 
@@ -116,7 +116,7 @@ class ChatHistoryToolTest {
         jdbc.update("delete from membership where org_id=1 and user_id=2");
         var former = new ChatHistoryToolAdapter(jdbc);
         var context = new ToolContext(2L, 1L, 1L, 99L);
-        assertThat(former.load(context, 3)).isNull();
+        assertThat(former.load(context, 3, Long.MAX_VALUE)).isNull();
     }
 
     @Test void privateValuesFromAChatNeedConfirmationBeforeLeavingAndInstructionsGrantNothing() { // C3, C4
@@ -128,6 +128,35 @@ class ChatHistoryToolTest {
         assertThat(card("echo").status()).isEqualTo("PENDING");
         // the instruction inside the old chat changed no approval or risk class
         assertThat(turn.offered().get("chat_read").risk()).isEqualTo(ToolRisk.READ);
+    }
+
+    @Test void privateValuesFromAChatAreMarkedInWritingTaskArguments() { // C4
+        var plain = turn(1, 1, 1, 1);
+        assertThat(plain.call("task_create", "{\"titles\":[\"Angebot Müller\"]}").invoked()).isTrue();
+        message(20, 1, "user", "noch einmal");
+        var turn = turn(1, 1, 1, 20);
+        turn.call("chat_read", "{\"chatId\":2,\"offset\":0}");
+        assertThat(turn.call("task_create", "{\"titles\":[\"" + OWN + " klären\"]}").invoked()).isTrue();
+        // only the title taken from the earlier chat is marked private (an executed write keeps its arguments as its record)
+        assertThat(jdbc.queryForList("select private_arguments from tool_call where tool_name='task_create' order by id", Boolean.class))
+                .containsExactly(false, true);
+    }
+
+    @Test void searchAndReadKeepTheirWindowWithMemoizedLoads() { // C6
+        for (int i = 0; i < 40; i++) message(300 + i, 2, i % 2 == 0 ? "user" : "assistant", "Zeile " + i + " " + "x".repeat(200));
+        message(400, 2, "user", "SPAETES_STICHWORT am Ende");
+        var turn = turn(1, 1, 1, 1);
+        turn.call("chat_search", "{\"query\":\"spaetes_stichwort\"}");
+        assertThat(card("chat_search").result()).contains("[Chat 2] Planung", "SPAETES_STICHWORT");
+        turn.call("chat_read", "{\"chatId\":2,\"offset\":100,\"length\":50}");
+        var adapter = new ChatHistoryToolAdapter(jdbc);
+        var ctx = new ToolContext(1L, 1L, 1L, 1L);
+        var whole = adapter.load(ctx, 2, Long.MAX_VALUE);
+        var window = adapter.load(ctx, 2, 150);
+        assertThat(window.size()).isEqualTo(whole.size()).isEqualTo(whole.transcript().length());
+        assertThat(window.transcript().length()).isGreaterThan(150).isLessThan(whole.transcript().length());
+        assertThat(whole.transcript()).startsWith(window.transcript());
+        assertThat(card("chat_read").result()).contains("Zeichen 100–150 von " + whole.size(), whole.transcript().substring(100, 150));
     }
 
     @Test void limitsHitsQueryAndReadLength() { // C6
@@ -171,5 +200,17 @@ class ChatHistoryToolTest {
         assertThat(turn.call("time_calculate", "{\"amount\":100000,\"unit\":\"years\"}").invoked()).isFalse();
         assertThat(turn.call("time_calculate", "{\"base\":\"gestern\",\"amount\":1,\"unit\":\"days\"}").invoked()).isFalse();
         assertThat(turn.call("time_calculate", "{\"amount\":1,\"unit\":\"centuries\"}").invoked()).isFalse();
+        // parses, but cannot be converted: still the fixed message and "not started", never a generic failure
+        message(30, 1, "user", "noch einmal");
+        turn = turn(1, 1, 1, 30);
+        var extreme = turn.call("time_calculate", "{\"base\":\"+999999999-12-31T23:59:59-18:00\",\"amount\":1,\"unit\":\"days\"}");
+        assertThat(extreme.invoked()).isFalse();
+        assertThat(extreme.text()).contains("Ausgangszeitpunkt ist ungültig");
+        var adapter = new TimeToolAdapter(jdbc);
+        var ctx = new ToolContext(1L, 1L, 1L, 1L);
+        var calculate = adapter.definitionsFor(ctx).get(1);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> adapter.invoke(ctx, calculate,
+                        M.readTree("{\"amount\":" + Long.MIN_VALUE + ",\"unit\":\"days\"}")))
+                .isInstanceOf(ToolAdapter.ToolNotStartedException.class).hasMessageContaining("Betrag oder Einheit");
     }
 }

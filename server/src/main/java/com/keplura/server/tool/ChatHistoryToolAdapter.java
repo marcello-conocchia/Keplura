@@ -1,5 +1,6 @@
 package com.keplura.server.tool;
 
+import com.keplura.server.search.ReferenceReadScope;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -79,11 +80,26 @@ public class ChatHistoryToolAdapter implements ToolAdapter {
         return mapper.createObjectNode().put("type", "object").put("additionalProperties", false);
     }
 
-    /** Title, date and transcript of one OWN chat, or {@code null}. The current chat is never a target. */
-    record Chat(long id, String title, String date, String transcript) { }
+    /**
+     * Title, date and transcript of one OWN chat, or {@code null}. The current chat is never a target.
+     * {@code transcript} holds at least the first {@code limit + 1} characters (whole messages) or all of it;
+     * {@code size} is always the length of the whole transcript. A negative limit reads the title only. With a
+     * {@code query}, the transcript stops after the message with the first match ({@code match}), or is skipped when
+     * the title already matches.
+     */
+    record Chat(long id, String title, String date, String transcript, long size, int match) { }
 
-    Chat load(ToolContext ctx, long chatId) {
+    private record ChatKey(ToolContext ctx, long chatId, long limit, String query) { }
+
+    Chat load(ToolContext ctx, long chatId, long limit) { return load(ctx, chatId, limit, null); }
+
+    /** Memoized per read scope: one card view or continuation reads each chat window once. */
+    private Chat load(ToolContext ctx, long chatId, long limit, String query) {
         if (chatId == ctx.conversationId()) return null;
+        return ReferenceReadScope.memo(new ChatKey(ctx, chatId, limit, query), () -> read(ctx, chatId, limit, query));
+    }
+
+    private Chat read(ToolContext ctx, long chatId, long limit, String query) {
         var head = jdbc.query("""
                 select c.id,c.title,c.updated_at from chat_conversation c
                 where c.id=? and c.org_id=? and c.created_by=?
@@ -91,15 +107,27 @@ public class ChatHistoryToolAdapter implements ToolAdapter {
                 (rs, n) -> new Object[] { rs.getLong(1), rs.getString(2), rs.getTimestamp(3).toInstant() },
                 chatId, ctx.orgId(), ctx.userId());
         if (head.isEmpty()) return null;
+        Object[] row = head.getFirst();
+        String title = view((String) row[1]);
+        String date = DATE.format((java.time.Instant) row[2]);
+        if (limit < 0 || (query != null && indexOf(title, query) >= 0)) return new Chat((Long) row[0], title, date, "", -1, -1);
         StringBuilder transcript = new StringBuilder();
+        long[] size = { 0 };
+        int[] match = { -1 };
         jdbc.query("""
                 select m.role,m.content from chat_message m where m.conversation_id=? order by m.id fetch first %d rows only"""
                 .formatted(MAX_MESSAGES), rs -> {
-                    transcript.append(rs.getString(1).equals("user") ? "Person: " : "Assistent: ")
-                            .append(view(rs.getString(2))).append("\n\n");
+                    String piece = (rs.getString(1).equals("user") ? "Person: " : "Assistent: ") + view(rs.getString(2)) + "\n\n";
+                    size[0] += piece.length();
+                    if (transcript.length() > limit || match[0] >= 0) return;
+                    int from = query == null ? 0 : Math.max(0, transcript.length() - query.length() + 1);
+                    transcript.append(piece);
+                    if (query != null) {
+                        int at = indexOf(transcript.substring(from), query);
+                        if (at >= 0) match[0] = from + at;
+                    }
                 }, chatId);
-        Object[] row = head.getFirst();
-        return new Chat((Long) row[0], view((String) row[1]), DATE.format((java.time.Instant) row[2]), transcript.toString());
+        return new Chat((Long) row[0], title, date, transcript.toString(), size[0], match[0]);
     }
 
     static String view(String raw) {
@@ -137,14 +165,14 @@ public class ChatHistoryToolAdapter implements ToolAdapter {
                 order by c.updated_at desc, c.id desc fetch first %d rows only""".formatted(MAX_HITS),
                 Long.class, ctx.orgId(), ctx.userId(), ctx.conversationId(), pattern, pattern);
         for (Long id : ids) {
-            Chat chat = load(ctx, id);
+            Chat chat = load(ctx, id, Long.MAX_VALUE, query);
             if (chat == null) continue;
             int at = indexOf(chat.title(), query);
             if (at >= 0) {
                 refs.addObject().put("chatId", id).put("title", true).put("offset", at).put("length", query.length());
                 continue;
             }
-            at = indexOf(chat.transcript(), query);
+            at = chat.match();
             refs.addObject().put("chatId", id).put("title", false).put("offset", Math.max(0, at)).put("length", at >= 0 ? query.length() : 0);
         }
     }
@@ -161,9 +189,9 @@ public class ChatHistoryToolAdapter implements ToolAdapter {
         int length = args.has("length") ? args.path("length").asInt(-1) : DEFAULT_READ;
         if (offset < 0 || offset > MAX_OFFSET || length < 1 || length > MAX_READ)
             throw new ToolNotStartedException("Position oder Länge sind ungültig.");
-        Chat chat = load(ctx, id);
+        Chat chat = load(ctx, id, offset + length);
         if (chat == null) throw new ToolNotStartedException(DENIED);
-        int size = chat.transcript().length();
+        long size = chat.size();
         int from = (int) Math.min(offset, size);
         int to = (int) Math.min((long) from + length, size);
         refs.addObject().put("chatId", id).put("offset", from).put("length", to - from);
@@ -179,15 +207,19 @@ public class ChatHistoryToolAdapter implements ToolAdapter {
         if (refs.isEmpty()) text.append(search ? "\nKeine Treffer." : "\nKein Chat.");
         boolean complete = true;
         for (JsonNode ref : refs) {
-            Chat chat = load(ctx, ref.path("chatId").asLong(-1));
+            boolean title = ref.path("title").asBoolean(false);
+            int offset = ref.path("offset").asInt(-1), length = ref.path("length").asInt(-1);
+            if (offset < 0 || length < 0) { complete = false; continue; }
+            // Only the window this card shows is kept in memory; the size still counts the whole transcript.
+            Chat chat = load(ctx, ref.path("chatId").asLong(-1), title ? -1 : (long) offset + (search ? Math.max(length, MAX_EXCERPT) : length));
             if (chat == null) { complete = false; continue; }
-            String source = ref.path("title").asBoolean(false) ? chat.title() : chat.transcript();
-            int offset = ref.path("offset").asInt(-1), length = ref.path("length").asInt(-1), size = source.length();
-            if (offset < 0 || length < 0 || (long) offset + length > size) { complete = false; continue; }
+            String source = title ? chat.title() : chat.transcript();
+            long size = title ? chat.title().length() : chat.size();
+            if ((long) offset + length > size) { complete = false; continue; }
             String part;
             if (search) {
                 int from = Math.max(0, offset - Math.max(0, MAX_EXCERPT - length) / 2);
-                int to = Math.min(size, from + MAX_EXCERPT);
+                int to = (int) Math.min(size, from + MAX_EXCERPT);
                 from = Math.max(0, Math.min(from, to - MAX_EXCERPT));
                 part = "\n[Chat " + chat.id() + "] " + chat.title() + ", zuletzt " + chat.date() + "\n"
                         + (from > 0 ? "…" : "") + slice(source, from, to) + (to < size ? "…" : "") + "\n";

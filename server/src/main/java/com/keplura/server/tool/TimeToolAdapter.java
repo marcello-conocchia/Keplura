@@ -12,7 +12,6 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -89,7 +88,8 @@ public class TimeToolAdapter implements ToolAdapter {
                 ZonedDateTime base = args.has("base") ? base(args.path("base"), zone) : now;
                 long amount = args.path("amount").asLong(Long.MIN_VALUE);
                 ChronoUnit unit = UNITS.get(args.path("unit").asString(""));
-                if (unit == null || Math.abs(amount) > MAX_AMOUNT) throw new ToolNotStartedException("Betrag oder Einheit sind ungültig.");
+                // Range check without Math.abs: abs(Long.MIN_VALUE) stays negative.
+                if (unit == null || amount < -MAX_AMOUNT || amount > MAX_AMOUNT) throw new ToolNotStartedException("Betrag oder Einheit sind ungültig.");
                 ZonedDateTime result;
                 try {
                     result = base.plus(amount, unit);
@@ -122,7 +122,8 @@ public class TimeToolAdapter implements ToolAdapter {
                     : java.time.LocalDateTime.parse(value).atZone(zone);
             if (parsed.isBefore(MIN) || parsed.isAfter(MAX)) throw new ToolNotStartedException("Der Ausgangszeitpunkt ist ungültig.");
             return parsed.withZoneSameInstant(zone);
-        } catch (DateTimeParseException e) {
+        } catch (DateTimeException | ArithmeticException e) {
+            // Parse errors and values that parse but cannot be converted (e.g. year +999999999 at -18:00).
             throw new ToolNotStartedException("Der Ausgangszeitpunkt ist ungültig.");
         }
     }
