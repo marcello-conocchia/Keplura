@@ -9,8 +9,8 @@ Asking the owner is the exception, not the rule.
 Tool Use ist das Arbeitsziel für die nächsten Tage: mindestens der dokumentierte
 Funktionsumfang von Open WebUI. Vor jeder nächsten Aufgabenwahl
 `docs/PROJECT_STATE.md` und `docs/TOOL_USE_PLAN.md` lesen. TU-01 bis TU-06 sind auf
-main (TU-06 mit PR #39, TU-06c mit PR #43, TU-06f mit PR #46), TU-07a/b/d mit PR #49, TU-07e1 mit PR #52; nächste Aufgabe: TU-07e2
-(Open Terminal im Server-Container; vor der Spec offene PO-Entscheidungen zu Netz und Lebensdauer, danach TU-07e3)
+main (TU-06 mit PR #39, TU-06c mit PR #43, TU-06f mit PR #46), TU-07a/b/d mit PR #49, TU-07e1 mit PR #52; nächste Aufgabe: `docs/tasks/TU-07e2-open-terminal.md`
+(Open Terminal im isolierten Server-Container, danach TU-07e3 Oberfläche)
 (PO 27.11.2026: Implementierung und unabhängige Prüfung (Code + Security) durch getrennte Agenten).
 Genau eine Implementierung gleichzeitig.
 Die Reihenfolge ersetzt ältere allgemeine Folgeaufgaben, nicht offene
