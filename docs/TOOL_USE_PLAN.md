@@ -8,7 +8,7 @@ Diese Reihenfolge ersetzt ältere allgemeine Angaben zur nächsten UI-/Roadmap-A
 
 ## Verbindliche Reihenfolge
 
-**TU-01 bis TU-06 sind abgeschlossen und auf main (TU-05a: PR #36; TU-05b–d: PR #37; TU-06: PR #39, 28.11.2026; TU-06c: PR #43, 29.11.2026; [TU-06f](tasks/TU-06f-stdio-egress-relay.md): PR #46, 30.11.2026; Nachweise in PROJECT_STATE.md). TU-07a, b und d sind abgeschlossen ([Spec](tasks/TU-07a-b-d-chats-memory-tasks.md), PR #49, 02.12.2026). Nächster Schritt: TU-07c oder TU-07e, Wahl beim PO offen. Die Lücke für Sonderbereiche in `SsrfGuard.publicRouteAllowed` geht mit dem nächsten PR, der die SSRF-Regel berührt, spätestens vor Beta (PO 30.11.2026: „mach a“).** Genau eine aktive Implementierungsaufgabe. Größere Schritte werden in kleine PRs zerlegt; nur die unmittelbar nächste Aufgabe wird konkret angelegt.
+**TU-01 bis TU-06 sind abgeschlossen und auf main (TU-05a: PR #36; TU-05b–d: PR #37; TU-06: PR #39, 28.11.2026; TU-06c: PR #43, 29.11.2026; [TU-06f](tasks/TU-06f-stdio-egress-relay.md): PR #46, 30.11.2026; Nachweise in PROJECT_STATE.md). TU-07a, b und d sind abgeschlossen ([Spec](tasks/TU-07a-b-d-chats-memory-tasks.md), PR #49, 02.12.2026). Nächster Schritt: [TU-07e1](tasks/TU-07e1-client-code-interpreter.md) (Code Interpreter im Client, PO 02.12.2026). Die Lücke für Sonderbereiche in `SsrfGuard.publicRouteAllowed` geht mit dem nächsten PR, der die SSRF-Regel berührt, spätestens vor Beta (PO 30.11.2026: „mach a“).** Genau eine aktive Implementierungsaufgabe. Größere Schritte werden in kleine PRs zerlegt; nur die unmittelbar nächste Aufgabe wird konkret angelegt.
 
 **Ausnahme (PO-Entscheidung 25.11.2026, Chat: „ja opption 1“):** Zusammengehörige Teilschritte desselben TU-Schritts dürfen auf PO-Anweisung in **einem PR mit getrennten Commits je Teilschritt** umgesetzt werden: eine gemeinsame Spec, ein CI-Lauf am Ende, eine Review-Runde (Klasse A weiterhin unabhängig). Erstmals angewendet auf TU-05b–d. Ohne ausdrückliche PO-Anweisung gilt weiter die Zerlegung in kleine PRs.
 
@@ -36,7 +36,9 @@ Vergleichsstand: Open-WebUI-Dokumentation zu Tools und Codeausführung, abgerufe
 | TU-07b | Gedächtnis je Person | `memory`-Werkzeuge | Erledigt, PR #49 |
 | TU-07c | Notizen | `search_notes`, `view_note`, `write_note` | Neue Oberfläche: PO-Freigabe nötig |
 | TU-07d | Aufgaben im Chat | `create_tasks`, `update_task` | Erledigt, PR #49 |
-| TU-07e | Code Interpreter | `execute_code`, Open Terminal | Isolation aus TU-06c/f wiederverwenden |
+| TU-07e1 | Code Interpreter im Client (Pyodide), nur Org-Schalter | `execute_code` | [Spec](tasks/TU-07e1-client-code-interpreter.md), PO 02.12.2026 |
+| TU-07e2 | Open Terminal: Arbeitsumgebung mit Shell im isolierten Server-Container | Open Terminal | Isolation aus TU-06c/f; Netz für Paketinstallation und Lebensdauer der Umgebung: PO-Entscheidung |
+| TU-07e3 | Open Terminal in der App: Dateibrowser und Terminalansicht | Open Terminal | Neue Oberfläche, PO-Freigabe 02.12.2026 („gleich mit Open Terminal“) |
 | TU-07f | Interaktive Visualisierungen | `render_visualization`, Artifacts | Sandbox in der Desktop-App |
 | TU-07g | Bilder erzeugen und bearbeiten | `generate_image`, `edit_image` | Anbieter und Kosten: PO-Entscheidung |
 | TU-07h | Kalender | Kalenderwerkzeuge | Datenquelle: PO-Entscheidung |
