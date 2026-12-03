@@ -423,6 +423,9 @@ public class ToolExecutionService {
      */
     private boolean privateArguments(Long promptId,ToolDefinition tool,JsonNode args) {
         if(promptId==null || args==null) return false;
+        // TU-07e1: the code card always shows its code. The code only goes to the person's own app (never to an
+        // external host) and its result is internal and stays on the same card anyway. Only this built-in adapter.
+        if(CodeInterpreterToolAdapter.KIND.equals(tool.adapter())) return false;
         try {
             var state=questions.find(promptId).orElse(null);
             if(state==null || !state.internalSeen()) return false;

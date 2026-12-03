@@ -45,9 +45,15 @@ class CodeInterpreterLoopTest {
         @Override public String kind() { return "fixture"; }
         @Override public List<ToolDefinition> definitions(Long space) {
             return List.of(new ToolDefinition("fixture:1:critical", kind(), "critical", "critical", 1L, "Fixture", "desc",
-                    M.readTree("{\"type\":\"object\"}"), ToolRisk.CRITICAL, true, "fp"));
+                    M.readTree("{\"type\":\"object\"}"), ToolRisk.CRITICAL, true, "fp"),
+                    // An internal READ source (like knowledge): its result marks the question internal.
+                    new ToolDefinition("fixture:1:lookup", kind(), "lookup", "lookup", 1L, "Fixture", "desc",
+                            M.readTree("{\"type\":\"object\"}"), ToolRisk.READ, true, "fp", true));
         }
-        @Override public String invoke(ToolDefinition t, JsonNode args) { calls.add(t.toolName()); return "done"; }
+        @Override public String invoke(ToolDefinition t, JsonNode args) {
+            calls.add(t.toolName());
+            return t.toolName().equals("lookup") ? "Umsatz intern: 4711" : "done";
+        }
     }
 
     /** The "app": answers every job at once with output that tries to instruct the model. */
@@ -140,6 +146,35 @@ class CodeInterpreterLoopTest {
         assertThat(critical.status()).isEqualTo("BLOCKED");
         assertThat(fixture.calls).isEmpty();
         assertThat(jdbc.queryForObject("select count(*) from tool_call where status='APPROVED'", Integer.class)).isZero();
+    }
+
+    /** Review fix: after an internal result (and after an earlier code run) the card still shows the code. */
+    @Test void codeStaysOnEveryCodeCardAfterInternalResults() throws Exception {
+        var app = new App();
+        String first = "import math\nx = 4711\nprint(math.sqrt(x))";
+        String retry = "import math\ntry:\n    print(math.sqrt(-1))\nexcept ValueError as e:\n    print('Fehler', e)";
+        script = (i, b) -> switch (i) {
+            case 0 -> plan(call("c0", "lookup", "{}"));
+            case 1 -> plan(call("c1", CodeInterpreterToolAdapter.FUNCTION, M.createObjectNode().put("code", first).toString()));
+            case 2 -> plan(call("c2", CodeInterpreterToolAdapter.FUNCTION, M.createObjectNode().put("code", retry).toString()));
+            default -> answer("Fertig.");
+        };
+        try (var stream = ClientChannel.with(app, () -> {
+            try { return loop.run(1L, 1L, ctx, "Werte aus", ChatProperties.of("test", 5, 2, 200, 100), config); }
+            catch (Exception e) { throw new IllegalStateException(e); }
+        })) {
+            stream.body().readAllBytes();
+        }
+        assertThat(fixture.calls).containsExactly("lookup");
+        assertThat(app.jobs).hasSize(2);
+        assertThat(jdbc.queryForObject("select count(*) from tool_call where private_arguments=true", Integer.class)).isZero();
+        var codeCards = execution.cards(1L, 1L, 1L).stream()
+                .filter(c -> c.tool().equals(CodeInterpreterToolAdapter.FUNCTION)).toList();
+        assertThat(codeCards).hasSize(2);
+        assertThat(codeCards).allSatisfy(c -> assertThat(c.status()).isEqualTo("SUCCEEDED"));
+        // Without the exemption both cards (internal question) would lose their code once they finished.
+        assertThat(codeCards.stream().map(c -> M.readTree(c.argumentsText()).path("code").asString()).toList())
+                .containsExactlyInAnyOrder(first, retry);
     }
 
     @Test void outputNextToAPlannedCriticalCallLeavesItWaitingForThePerson() throws Exception {
