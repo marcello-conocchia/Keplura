@@ -302,13 +302,16 @@ watch(activeId, (id, previous) => {
 
 /**
  * TU-07e1: the server asked this app to run code. Only jobs of the open chat run; the result goes back
- * to the server, which continues the same question. The card is refreshed so the code is visible meanwhile.
+ * to the server, which continues the same question. The card is refreshed so the code is visible meanwhile,
+ * without delaying the run: the time limit counts from the moment the job arrived, like the server's deadline.
  */
 async function handleCodeJob(orgId: number, conversationId: number, job: CodeJob) {
+  const receivedAt = Date.now();
   if (job.conversationId !== conversationId || activeId.value !== conversationId) return;
-  const read = await fetchTranscript(orgId, conversationId);
-  if (read.kind === "ok" && activeId.value === conversationId) toolCalls.value = read.transcript.toolCalls ?? [];
-  await runCodeJob(orgId, job);
+  void fetchTranscript(orgId, conversationId).then((read) => {
+    if (read.kind === "ok" && activeId.value === conversationId) toolCalls.value = read.transcript.toolCalls ?? [];
+  }, () => { /* the card refreshes with the answer */ });
+  await runCodeJob(orgId, job, receivedAt);
 }
 watch(
   () => auth.conversationRequest,

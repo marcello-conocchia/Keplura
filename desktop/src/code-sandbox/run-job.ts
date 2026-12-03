@@ -7,28 +7,29 @@ import { sandboxFor, type SandboxFile } from "./sandbox";
 const UPLOAD_MARGIN_MS = 1500;
 const MAX_ATTACHMENTS = 20;
 
-/** Attachments of this chat as text files, read through the normal (rights-checked) API. */
+/** Attachments of this chat as text files, read in parallel through the normal (rights-checked) API. */
 async function attachments(orgId: number, job: CodeJob): Promise<SandboxFile[]> {
   const context = await getChatContext(orgId, job.conversationId);
   if (context.kind !== "ok") return [];
-  const files: SandboxFile[] = [];
-  for (const a of context.value.attachments.slice(0, MAX_ATTACHMENTS)) {
-    const text = await chatAttachmentText(orgId, job.conversationId, a.id);
-    if (text !== null) files.push({ name: a.filename.endsWith(".txt") ? a.filename : `${a.filename}.txt`, text });
-  }
-  return files;
+  const texts = await Promise.all(context.value.attachments.slice(0, MAX_ATTACHMENTS).map(async (a) => {
+    const text = await chatAttachmentText(orgId, job.conversationId, a.id).catch(() => null);
+    return text === null ? null : { name: a.filename.endsWith(".txt") ? a.filename : `${a.filename}.txt`, text };
+  }));
+  return texts.filter((f): f is SandboxFile => f !== null);
 }
 
-/** Runs the job in the chat's sandbox and posts the result. Never throws. */
-export async function runCodeJob(orgId: number, job: CodeJob): Promise<"posted" | "rejected"> {
-  const started = Date.now();
+/**
+ * Runs the job in the chat's sandbox and posts the result. Never throws. {@link receivedAt}: when the job
+ * arrived from the stream; the run's limit counts from there so the result fits inside the server's deadline.
+ */
+export async function runCodeJob(orgId: number, job: CodeJob, receivedAt: number = Date.now()): Promise<"posted" | "rejected"> {
   let files: SandboxFile[] = [];
   try {
     files = await attachments(orgId, job);
   } catch {
     files = [];
   }
-  const budget = Math.max(1000, job.timeoutMs - UPLOAD_MARGIN_MS - (Date.now() - started));
+  const budget = Math.max(1000, job.timeoutMs - UPLOAD_MARGIN_MS - (Date.now() - receivedAt));
   const r = await sandboxFor(job.conversationId).run(job.code, files, budget);
   const result: CodeExecutionResult = {
     executionId: job.executionId,
