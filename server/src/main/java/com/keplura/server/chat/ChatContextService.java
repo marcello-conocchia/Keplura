@@ -130,6 +130,19 @@ public class ChatContextService {
         return new AttachmentView(id, name, text.length(), truncated, now);
     }
 
+    /**
+     * TU-07e1: the extracted text of one attachment of the person's own chat (owner, org membership, same chat).
+     * Used by the client-side code interpreter to fill {@code /mnt/uploads/}. A foreign id is 404 without content.
+     */
+    @Transactional(readOnly = true)
+    public AttachmentText attachmentText(Long userId, Long orgId, Long conversationId, Long attachmentId) {
+        Conversation c = require(userId, orgId, conversationId);
+        return jdbc.query("select filename, text_content from chat_attachment where id = ? and conversation_id = ?",
+                (rs, n) -> new AttachmentText(rs.getString(1), rs.getString(2)), attachmentId, c.getId())
+                .stream().findFirst()
+                .orElseThrow(() -> new ChatException(HttpStatus.NOT_FOUND, "attachment not found"));
+    }
+
     @Transactional
     public void deleteAttachment(Long userId, Long orgId, Long conversationId, Long attachmentId) {
         Conversation c = require(userId, orgId, conversationId);

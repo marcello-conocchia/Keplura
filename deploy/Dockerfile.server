@@ -22,10 +22,16 @@
 # to /api on the same origin. The Tauri desktop build is unaffected.
 FROM node:22-bookworm-slim AS web
 WORKDIR /web
+# curl + bzip2: desktop/pyodide/fetch-pyodide.cjs fetches the pinned Pyodide bundle (TU-07e1, sha256-verified)
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl bzip2 ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 COPY desktop/package.json desktop/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY desktop/ ./
-RUN VITE_SERVER_URL=same-origin npx vite build
+RUN node pyodide/fetch-pyodide.cjs \
+ && VITE_SERVER_URL=same-origin npx vite build \
+ && node pyodide/fetch-pyodide.cjs --check
 
 # ---- build stage ------------------------------------------------------------
 FROM maven:3.9-eclipse-temurin-21 AS build

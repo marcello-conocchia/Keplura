@@ -161,6 +161,20 @@ class ChatApiIntegrationTest {
                 toolBodies.add(lastBody.get());
                 int turn = toolRequests.incrementAndGet();
                 toolRequestHook.run();
+                if(stubToolMode.equals("code")) { // TU-07e1: run code in the app, then answer from its output
+                    var json=tools.jackson.databind.json.JsonMapper.builder().build();
+                    var response=json.createObjectNode();
+                    var message=response.putArray("choices").addObject().putObject("message");
+                    if(turn==1 && lastBody.get().contains("\"execute_code\""))
+                        message.putArray("tool_calls").addObject().put("id","code").put("type","function")
+                                .putObject("function").put("name","execute_code").put("arguments","{\"code\":\"print(6*7)\"}");
+                    else message.put("content", lastBody.get().contains("CODE_RESULT_4242") ? "Code answer CODE_RESULT_4242" : "Code answer");
+                    byte[] bytes=response.toString().getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type","application/json");
+                    exchange.sendResponseHeaders(200,bytes.length);
+                    try(var out=exchange.getResponseBody()) { out.write(bytes); }
+                    return;
+                }
                 if(stubToolMode.startsWith("document")) {
                     var json=tools.jackson.databind.json.JsonMapper.builder().build();
                     String name="knowledge_search", args="{\"query\":\"alpha\",\"topK\":1}";
@@ -886,6 +900,168 @@ class ChatApiIntegrationTest {
         assertThat(List.of("chats","time","tasks","memory","mcp")).extracting(status).containsExactly("CANCELLED","CANCELLED","CANCELLED","PENDING","PENDING");
         assertThat(exchange("PUT",path,a[0],Map.of("memoryEnabled",false)).getStatusCode().value()).isEqualTo(200);
         assertThat(List.of("memory","mcp")).extracting(status).containsExactly("CANCELLED","PENDING");
+    }
+
+    // ---- TU-07e1: client code interpreter ----
+
+    private record CodeStream(java.net.http.HttpResponse<java.util.stream.Stream<String>> response,
+                              java.util.Iterator<String> lines, tools.jackson.databind.JsonNode job) { }
+
+    /** Opens the answer stream like the app does and reads until the code job arrives. */
+    private CodeStream openCodeStream(String cookie, String org, String chat) throws Exception {
+        var client = java.net.http.HttpClient.newHttpClient();
+        var request = java.net.http.HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + serverPort + streamPath(org, chat)))
+                .header(HttpHeaders.COOKIE, cookie)
+                .header(com.keplura.server.auth.CsrfService.HEADER_NAME, com.keplura.server.auth.CsrfTestSupport.csrfValue(cookie))
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofString("{\"prompt\":\"Rechne 6*7\"}")).build();
+        var response = client.send(request, java.net.http.HttpResponse.BodyHandlers.ofLines());
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue(HttpHeaders.CONTENT_TYPE).orElse("")).startsWith("text/event-stream");
+        var lines = response.body().iterator();
+        while (lines.hasNext()) {
+            if (!lines.next().equals("event: code_execution")) continue;
+            String data = lines.next();
+            assertThat(data).startsWith("data: ");
+            return new CodeStream(response, lines, tools.jackson.databind.json.JsonMapper.builder().build().readTree(data.substring(6)));
+        }
+        throw new AssertionError("no code job in the stream");
+    }
+
+    private static String drain(java.util.Iterator<String> lines) {
+        var out = new StringBuilder();
+        lines.forEachRemaining(l -> out.append(l).append('\n'));
+        return out.toString();
+    }
+
+    private String[] codeChain() {
+        var a = fixtureChain(false);
+        assertThat(exchange("PUT", "/api/v1/orgs/" + a[1] + "/tools/settings", a[0], Map.of("codeInterpreterEnabled", true))
+                .getStatusCode().value()).isEqualTo(200);
+        return new String[]{a[0], a[1], a[2], createConversation(a[0], a[1], a[2], Map.of())};
+    }
+
+    private static String executionPath(String org, String chat, String callId) {
+        return transcriptPath(org, chat) + "/tool-calls/" + callId + "/execution";
+    }
+
+    @Test void codeJobGoesOverTheStreamAndOnlyTheBoundSessionCanAnswerItOnce() throws Exception { // P4 over HTTP
+        var a = codeChain();
+        var stranger = fixtureChain(false);
+        stubToolMode = "code";
+        var stream = openCodeStream(a[0], a[1], a[3]);
+        var job = stream.job();
+        String exec = job.path("executionId").asString(), callId = job.path("callId").asString();
+        assertThat(job.path("code").asString()).isEqualTo("print(6*7)");
+        assertThat(job.path("timeoutMs").asLong()).isEqualTo(30_000L);
+        String path = executionPath(a[1], a[3], callId);
+        Map<String, Object> forged = Map.of("executionId", exec, "stdout", "FORGED_9");
+        // Without CSRF, another person, a second session of the same person, another execution id.
+        assertThat(rest.exchange(RequestEntity.post(URI.create(path)).header(HttpHeaders.COOKIE, a[0])
+                .contentType(MediaType.APPLICATION_JSON).body(forged), String.class).getStatusCode().value()).isEqualTo(403);
+        assertThat(exchange("POST", path, stranger[0], forged).getStatusCode().value()).isEqualTo(404);
+        assertThat(exchange("POST", path, a[0], Map.of("executionId", "A".repeat(43), "stdout", "FORGED_9")).getStatusCode().value()).isEqualTo(404);
+        assertThat(exchange("POST", path, a[0], Map.of("executionId", exec, "images", List.of(Map.of("mediaType", "image/svg+xml", "data", "PHN2Zz4="))))
+                .getStatusCode().value()).isEqualTo(400);
+        var card = tools.jackson.databind.json.JsonMapper.builder().build()
+                .readTree(exchange("GET", transcriptPath(a[1], a[3]), a[0], null).getBody()).path("toolCalls").get(0);
+        assertThat(card.path("status").asString()).isEqualTo("RUNNING");
+        assertThat(card.path("kind").asString()).isEqualTo("CODE");
+
+        assertThat(exchange("POST", path, a[0], Map.of("executionId", exec, "stdout", "CODE_RESULT_4242\n")).getStatusCode().value()).isEqualTo(204);
+        assertThat(exchange("POST", path, a[0], forged).getStatusCode().value()).isEqualTo(409);
+        String tail = drain(stream.lines());
+        assertThat(tail).contains("Code answer CODE_RESULT_4242").doesNotContain("FORGED_9");
+        var after = exchange("GET", transcriptPath(a[1], a[3]), a[0], null).getBody();
+        assertThat(after).contains("CODE_RESULT_4242").doesNotContain("FORGED_9");
+        assertThat(jdbc.queryForObject("select count(*) from code_execution where status='CONSUMED'", Integer.class)).isPositive();
+    }
+
+    @Test void aSecondSessionOfTheSamePersonCannotAnswerTheJob() throws Exception { // P4 session binding
+        var a = codeChain();
+        stubToolMode = "code";
+        var stream = openCodeStream(a[0], a[1], a[3]);
+        long owner = jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'", Long.class, Long.valueOf(a[1]));
+        String email = jdbc.queryForObject("select email from app_user where id=?", String.class, owner);
+        jdbc.update("update app_user set password_hash=? where id=?", HASHER.hash("pw-second-session"), owner);
+        var second = rest.exchange(RequestEntity.post(URI.create("/api/v1/auth/login")).contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("email", email, "password", "pw-second-session")), String.class);
+        assertThat(second.getStatusCode().value()).isEqualTo(200);
+        String otherSession = com.keplura.server.auth.CsrfTestSupport.cookiePair(second);
+        String path = executionPath(a[1], a[3], stream.job().path("callId").asString());
+        var body = Map.of("executionId", stream.job().path("executionId").asString(), "stdout", "FROM_OTHER_SESSION");
+        assertThat(exchange("POST", path, otherSession, body).getStatusCode().value()).isEqualTo(404);
+        assertThat(exchange("POST", path, a[0], Map.of("executionId", stream.job().path("executionId").asString(), "stdout", "ok"))
+                .getStatusCode().value()).isEqualTo(204);
+        assertThat(drain(stream.lines())).doesNotContain("FROM_OTHER_SESSION");
+    }
+
+    @Test void codeResultBodyIsBoundedBeforeParsing() throws Exception { // P5 over HTTP
+        var a = codeChain();
+        stubToolMode = "code";
+        var stream = openCodeStream(a[0], a[1], a[3]);
+        String path = executionPath(a[1], a[3], stream.job().path("callId").asString());
+        String exec = stream.job().path("executionId").asString();
+        String big = "x".repeat(com.keplura.server.tool.CodeExecutionController.MAX_BODY + 10);
+        assertThat(exchange("POST", path, a[0], Map.of("executionId", exec, "stdout", big)).getStatusCode().value()).isEqualTo(413);
+        assertThat(exchange("POST", path, a[0], Map.of("executionId", exec, "stdout", "y".repeat(70_000))).getStatusCode().value()).isEqualTo(400);
+        assertThat(exchange("POST", path, a[0], Map.of("executionId", exec, "stdout", 5)).getStatusCode().value()).isEqualTo(400);
+        assertThat(exchange("POST", path, a[0], Map.of("executionId", exec, "stdout", "ok")).getStatusCode().value()).isEqualTo(204);
+        drain(stream.lines());
+    }
+
+    @Test void codeInterpreterSwitchIsOwnerOnlyAuditedAndCancelsWaitingJobs() throws Exception { // P8 over HTTP
+        var a = codeChain();
+        var b = fixtureChain(false);
+        String settings = "/api/v1/orgs/" + a[1] + "/tools/settings";
+        assertThat(exchange("GET", settings, a[0], null).getBody()).contains("\"codeInterpreterEnabled\":true");
+        assertThat(jdbc.queryForObject("select code_interpreter_revision from org_tool_setting where org_id=?", Long.class, Long.valueOf(a[1]))).isEqualTo(1L);
+        assertThat(jdbc.queryForList("select action from tool_admin_event where org_id=?", String.class, Long.valueOf(a[1]))).containsExactly("code_interpreter");
+        long member = jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'", Long.class, Long.valueOf(b[1]));
+        jdbc.update("insert into membership(org_id,user_id,role,created_at) values(?,?,'MEMBER',current_timestamp)", Long.valueOf(a[1]), member);
+        assertThat(exchange("PUT", settings, b[0], Map.of("codeInterpreterEnabled", false)).getStatusCode().value()).isEqualTo(403);
+        // Other switches leave it alone.
+        assertThat(exchange("PUT", settings, a[0], Map.of("chatToolsEnabled", true)).getBody()).contains("\"codeInterpreterEnabled\":true");
+
+        stubToolMode = "code";
+        var stream = openCodeStream(a[0], a[1], a[3]);
+        String path = executionPath(a[1], a[3], stream.job().path("callId").asString());
+        assertThat(exchange("PUT", settings, a[0], Map.of("codeInterpreterEnabled", false)).getStatusCode().value()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("select code_interpreter_revision from org_tool_setting where org_id=?", Long.class, Long.valueOf(a[1]))).isEqualTo(2L);
+        assertThat(exchange("POST", path, a[0], Map.of("executionId", stream.job().path("executionId").asString(), "stdout", "LATE_7"))
+                .getStatusCode().value()).isEqualTo(409);
+        assertThat(drain(stream.lines())).doesNotContain("LATE_7");
+        var card = tools.jackson.databind.json.JsonMapper.builder().build()
+                .readTree(exchange("GET", transcriptPath(a[1], a[3]), a[0], null).getBody()).path("toolCalls").get(0);
+        assertThat(card.path("status").asString()).isIn("FAILED", "CANCELLED");
+        // Off: the tool is no longer offered, the stream sends no job.
+        toolBodies.clear();
+        var next = exchange("POST", streamPath(a[1], a[3]), a[0], Map.of("prompt", "noch einmal"));
+        assertThat(next.getBody()).doesNotContain("code_execution");
+        assertThat(String.join("", toolBodies)).doesNotContain("execute_code");
+    }
+
+    @Test void attachmentTextIsServedOnlyForTheOwnChat() { // P11
+        var a = codeChain();
+        var b = codeChain();
+        long ownChat = Long.valueOf(a[3]);
+        long owner = jdbc.queryForObject("select created_by from chat_conversation where id=?", Long.class, ownChat);
+        long foreignOwner = jdbc.queryForObject("select created_by from chat_conversation where id=?", Long.class, Long.valueOf(b[3]));
+        String insert = "insert into chat_attachment(conversation_id,filename,text_content,char_count,truncated,created_by,created_at) values(?,?,?,?,false,?,current_timestamp)";
+        jdbc.update(insert, ownChat, "eigen.txt", "OWN_TEXT_1", 10, owner);
+        jdbc.update(insert, Long.valueOf(b[3]), "fremd.txt", "FOREIGN_TEXT_2", 14, foreignOwner);
+        long own = jdbc.queryForObject("select id from chat_attachment where filename='eigen.txt' and conversation_id=?", Long.class, ownChat);
+        long foreign = jdbc.queryForObject("select id from chat_attachment where filename='fremd.txt' and conversation_id=?", Long.class, Long.valueOf(b[3]));
+        var ok = exchange("GET", transcriptPath(a[1], a[3]) + "/attachments/" + own + "/text", a[0], null);
+        assertThat(ok.getStatusCode().value()).isEqualTo(200);
+        assertThat(ok.getBody()).isEqualTo("OWN_TEXT_1");
+        assertThat(ok.getHeaders().getFirst("X-Content-Type-Options")).isEqualTo("nosniff");
+        var viaOwnChat = exchange("GET", transcriptPath(a[1], a[3]) + "/attachments/" + foreign + "/text", a[0], null);
+        assertThat(viaOwnChat.getStatusCode().value()).isEqualTo(404);
+        assertThat(String.valueOf(viaOwnChat.getBody())).doesNotContain("FOREIGN_TEXT_2");
+        var viaForeignChat = exchange("GET", transcriptPath(b[1], b[3]) + "/attachments/" + foreign + "/text", a[0], null);
+        assertThat(viaForeignChat.getStatusCode().value()).isIn(403, 404);
+        assertThat(String.valueOf(viaForeignChat.getBody())).doesNotContain("FOREIGN_TEXT_2");
     }
 
     @Test void deletingTheOrganizationDeletesItsMemory() { // TU-07b C9

@@ -48,6 +48,7 @@ import {
   type UploadOutcome,
 } from "./api";
 import { tr } from "./i18n";
+import { releaseSandbox } from "./code-sandbox/sandbox";
 
 /**
  * Session auth state for the desktop (M2d). Holds ONLY the non-sensitive
@@ -258,6 +259,8 @@ export const useAuthStore = defineStore("auth", () => {
    * server restart, because the pinia store outlives the views.
    */
   function dropExpiredSession() {
+    // TU-07e1: the Python sandbox (state, attachment copies, running code) never outlives the session.
+    releaseSandbox();
     user.value = null;
     role.value = "USER"; // ADMIN-KI: no stale admin menu across accounts
     orgs.value = [];

@@ -84,6 +84,28 @@ export function uploadChatAttachment(orgId: number, cid: number, file: File) {
 export const deleteChatAttachment = (orgId: number, cid: number, id: number) =>
   call<void>("DELETE", `${convPath(orgId, cid)}/attachments/${id}`);
 
+/** TU-07e1: extracted text of one attachment of this chat (rights checked by the server), for /mnt/uploads/. */
+export async function chatAttachmentText(orgId: number, cid: number, id: number): Promise<string | null> {
+  try {
+    const r = await desktopFetch(`${serverUrl}${convPath(orgId, cid)}/attachments/${id}/text`, { signal: AbortSignal.timeout(15000) });
+    return r.ok ? await r.text() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** TU-07e1: the result of one code job, posted back by this app (session + CSRF). */
+export interface CodeExecutionResult {
+  executionId: string;
+  stdout: string;
+  stderr: string;
+  result: string;
+  error: string;
+  images: { mediaType: "image/png" | "image/jpeg"; data: string }[];
+}
+export const submitCodeExecution = (orgId: number, cid: number, callId: string, result: CodeExecutionResult) =>
+  call<void>("POST", `${convPath(orgId, cid)}/tool-calls/${encodeURIComponent(callId)}/execution`, result, 60000);
+
 export const webSearchStatus = (orgId: number) =>
   call<{ enabled: boolean; provider: string }>("GET", `/api/v1/orgs/${orgId}/web-search/status`);
 
@@ -114,9 +136,9 @@ export interface McpServer {
 }
 const MCP = "/api/v1/admin/mcp-servers";
 export const listMcpServers = () => call<McpServer[]>("GET", MCP);
-export interface OrgToolSettings { knowledgeEnabled: boolean; webSearchEnabled: boolean; chatToolsEnabled: boolean; memoryEnabled: boolean; webSearchAvailable: boolean; servers: {serverId: number; name: string; internal: boolean; kind: "mcp" | "openapi"}[] }
+export interface OrgToolSettings { knowledgeEnabled: boolean; webSearchEnabled: boolean; chatToolsEnabled: boolean; memoryEnabled: boolean; codeInterpreterEnabled: boolean; webSearchAvailable: boolean; servers: {serverId: number; name: string; internal: boolean; kind: "mcp" | "openapi"}[] }
 export const getOrgToolSettings = (orgId: number) => call<OrgToolSettings>("GET", `/api/v1/orgs/${orgId}/tools/settings`);
-export const updateOrgToolSettings = (orgId: number,input: {knowledgeEnabled?: boolean; webSearchEnabled?: boolean; chatToolsEnabled?: boolean; memoryEnabled?: boolean; serverId?: number; internal?: boolean; kind?: "mcp" | "openapi"}) =>
+export const updateOrgToolSettings = (orgId: number,input: {knowledgeEnabled?: boolean; webSearchEnabled?: boolean; chatToolsEnabled?: boolean; memoryEnabled?: boolean; codeInterpreterEnabled?: boolean; serverId?: number; internal?: boolean; kind?: "mcp" | "openapi"}) =>
   call<OrgToolSettings>("PUT", `/api/v1/orgs/${orgId}/tools/settings`, input);
 export const createMcpServer = (input: { name: string; url: string; token: string | null; bridge?: boolean }) => call<McpServer>("POST", MCP, input, 60000);
 export const updateMcpServer = (id: number, input: { name?: string; url?: string; token?: string | null; bridge?: boolean; enabled?: boolean; enabledTools?: string[]; allSpaces?: boolean; spaceIds?: number[]; toolRisks?: Record<string, ToolRisk | ""> }) =>

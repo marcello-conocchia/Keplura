@@ -17,7 +17,10 @@
 #                   Surefire pattern from M4c is therefore the STANDARD here:
 #                   fixed chunk size + -DforkCount=1 + thread/RAM-tolerant
 #                   surefire config, identical for identical code.
-#   [2/4] desktop : npm ci + npm run build (vue-tsc --noEmit typecheck included)
+#   [2/4] desktop : npm ci + npm run build (vue-tsc --noEmit typecheck included;
+#                   prebuild places + verifies the pinned Pyodide bundle, TU-07e1),
+#                   then e2e/code_sandbox_e2e.cjs (code interpreter sandbox in
+#                   headless Chromium: P1-P3, P10 with control runs)
 #   [3/4] desktop : cargo check --all-targets in src-tauri (Linux)
 #   [4/4] e2e     : the EXISTING desktop/e2e harnesses, selected per suite
 #                   (wrapper only — zero test-script refactoring):
@@ -329,6 +332,22 @@ if [ "$RUN_DESKTOP" = 1 ]; then
     set_fail_code 1; finish 1
   fi
   add_result "desktop:build" "PASS" "npm ci + vue-tsc + vite build"
+  # TU-07e1: client code interpreter sandbox in real Chromium (threats P1-P3, P10 incl. control runs).
+  say "  desktop $(now): code-sandbox browser tests (TU-07e1)"
+  s_log="$EVIDENCE_DIR/code-sandbox.log"
+  s_node_path="${NODE_PATH:-$HOME/.cache/keplura-e2e/node_modules}"
+  set +e
+  ( cd "$DESKTOP_DIR" && NODE_PATH="$s_node_path" E2E_OUT="$EVIDENCE_DIR/code-sandbox" timeout "$E2E_TIMEOUT" node e2e/code_sandbox_e2e.cjs ) > "$s_log" 2>&1
+  s_rc=$?
+  set -e
+  s_steps=$(grep -c '"step"' "$s_log" 2>/dev/null || true)
+  s_ok=$(grep -c '"ok": *true' "$s_log" 2>/dev/null || true)
+  if [ "$s_rc" -ne 0 ]; then
+    add_result "desktop:code-sandbox" "FAIL" "exit $s_rc ($s_ok/${s_steps:-0} steps ok) — see code-sandbox.log"
+    grep -E '"ok": *false' "$s_log" | head -3 | tee -a "$MASTER_LOG" || true
+    set_fail_code 1; finish 1
+  fi
+  add_result "desktop:code-sandbox" "PASS" "$s_ok/$s_steps steps (Chromium)"
 else
   add_result "desktop:build" "SKIP" "--skip-desktop"
 fi

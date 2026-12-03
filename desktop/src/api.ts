@@ -842,7 +842,24 @@ export type ChatStreamEvent =
   | { kind: "delta"; text: string }
   | { kind: "done" }
   | { kind: "citations"; citations: ChatCitation[] }
-  | { kind: "turn"; status: ChatMessageDto["status"] };
+  | { kind: "turn"; status: ChatMessageDto["status"] }
+  /** TU-07e1: the server asks this app to run code (client-side interpreter). */
+  | { kind: "code"; job: CodeJob };
+
+/** TU-07e1: one code job as the server sends it over the answer stream. */
+export interface CodeJob { callId: string; executionId: string; conversationId: number; code: string; timeoutMs: number }
+
+function codeJob(data: string): CodeJob | null {
+  try {
+    const j = JSON.parse(data) as Partial<CodeJob>;
+    if (typeof j.callId !== "string" || typeof j.executionId !== "string" || typeof j.code !== "string"
+      || typeof j.conversationId !== "number" || typeof j.timeoutMs !== "number") return null;
+    return { callId: j.callId, executionId: j.executionId, conversationId: j.conversationId, code: j.code,
+      timeoutMs: Math.min(Math.max(j.timeoutMs, 1000), 30000) };
+  } catch {
+    return null;
+  }
+}
 
 export type ChatStreamOutcome =
   /** Stream ended (cleanly or truncated) — the UI re-reads the transcript. */
@@ -942,6 +959,11 @@ function handleStreamFrame(frame: SseFrame, onEvent: (e: ChatStreamEvent) => voi
     } catch {
       /* a corrupt trailer is decoration loss, not a turn failure */
     }
+    return;
+  }
+  if (frame.event === "code_execution") {
+    const job = codeJob(frame.data);
+    if (job) onEvent({ kind: "code", job });
     return;
   }
   if (frame.event === "turn") {

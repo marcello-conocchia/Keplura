@@ -12,6 +12,16 @@ the first tagged release (planned `0.1.0`, see [docs/RELEASING.md](docs/RELEASIN
 
 ### Added
 
+- Client code interpreter (TU-07e1): with the new organization switch (off by
+  default, owner only, audited) the model can run Python through the built-in
+  tool `execute_code`. The code runs only in the app, in a pinned, locally
+  bundled Pyodide (no CDN, no package installation) inside a network-less
+  sandbox without access to the session, the CSRF token or the app. The card
+  always shows the code; chat attachments are available as text under
+  `/mnt/uploads/`. Results are accepted once and only from the asking session,
+  bounded to 16 000 characters and at most 4 images, which the server checks and
+  stores as artifacts. After 30 s the run is stopped.
+
 - OpenAPI tool servers (TU-06a): admins connect REST interfaces through an
   OpenAPI 3.0/3.1 JSON document (at most 1 MB, local references only). Only
   operations with an `operationId` become tools; path and query parameters and a

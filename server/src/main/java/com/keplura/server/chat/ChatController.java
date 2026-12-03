@@ -251,8 +251,18 @@ public class ChatController {
 
         // ALL clean-JSON-error decisions happen inside beginTurn; a throw
         // here still owns an uncommitted response → ChatErrorAdvice maps it.
-        ChatService.StreamedTurn turn =
-                chatService.beginTurn(principal.userId(), orgId, conversationId, prompt, webSearch);
+        // TU-07e1: a code job may go to the app while the tool loop still runs; that commits the stream early.
+        var channel = new SseClientChannel(httpResponse, httpRequest);
+        ChatService.StreamedTurn turn;
+        try {
+            turn = com.keplura.server.tool.ClientChannel.with(channel,
+                    () -> chatService.beginTurn(principal.userId(), orgId, conversationId, prompt, webSearch));
+        } catch (RuntimeException e) {
+            if (!channel.opened()) throw e;
+            channel.endFailed(); // the answer row is already persisted by beginTurn
+            log.warn("chat turn failed after a client job (conversation={}, cause={})", conversationId, e.getClass().getSimpleName());
+            return;
+        }
 
         relay(turn, conversationId, httpResponse);
     }
@@ -263,17 +273,73 @@ public class ChatController {
             HttpServletRequest request, HttpServletResponse response) throws IOException {
         var principal = currentPrincipal(request);
         JsonNode body = readBody(request);
-        var turn = chatService.continueToolTurn(principal.userId(), orgId, conversationId, callId, body.path("token").asString(""));
+        var channel = new SseClientChannel(response, request);
+        ChatService.StreamedTurn turn;
+        try {
+            turn = com.keplura.server.tool.ClientChannel.with(channel,
+                    () -> chatService.continueToolTurn(principal.userId(), orgId, conversationId, callId, body.path("token").asString("")));
+        } catch (RuntimeException e) {
+            if (!channel.opened()) throw e;
+            channel.endFailed();
+            log.warn("chat continuation failed after a client job (conversation={}, cause={})", conversationId, e.getClass().getSimpleName());
+            return;
+        }
         relay(turn, conversationId, response);
     }
 
-    private void relay(ChatService.StreamedTurn turn, Long conversationId, HttpServletResponse httpResponse) throws IOException {
-
+    private static void sseHeaders(HttpServletResponse httpResponse) {
+        if (httpResponse.isCommitted()) return;
         httpResponse.setStatus(HttpServletResponse.SC_OK);
         httpResponse.setContentType(MediaType.TEXT_EVENT_STREAM_VALUE);
         httpResponse.setCharacterEncoding("UTF-8");
         httpResponse.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         httpResponse.setHeader("X-Accel-Buffering", "no");
+    }
+
+    /**
+     * TU-07e1: the answer stream as a {@link com.keplura.server.tool.ClientChannel}. The first event commits the
+     * SSE response; the relay later continues on the same stream. Only the request thread writes.
+     */
+    static final class SseClientChannel implements com.keplura.server.tool.ClientChannel {
+        private final HttpServletResponse response;
+        private final String sessionHash;
+        private OutputStream out;
+        private boolean broken;
+
+        SseClientChannel(HttpServletResponse response, HttpServletRequest request) {
+            this.response = response;
+            HttpSession session = request.getSession(false);
+            this.sessionHash = session == null ? null : com.keplura.server.tool.CodeExecutionStore.sha256(session.getId());
+        }
+
+        boolean opened() { return out != null; }
+
+        @Override public String sessionHash() { return sessionHash; }
+
+        @Override public boolean send(String event, String dataJson) {
+            if (broken || event == null || dataJson == null || dataJson.indexOf('\n') >= 0 || event.indexOf('\n') >= 0) return false;
+            try {
+                if (out == null) {
+                    sseHeaders(response);
+                    out = response.getOutputStream();
+                }
+                out.write(("event: " + event + "\ndata: " + dataJson + "\n\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                out.flush();
+                return true;
+            } catch (IOException | RuntimeException e) {
+                broken = true;
+                return false;
+            }
+        }
+
+        void endFailed() {
+            send("turn", "{\"status\":\"failed\"}");
+        }
+    }
+
+    private void relay(ChatService.StreamedTurn turn, Long conversationId, HttpServletResponse httpResponse) throws IOException {
+
+        sseHeaders(httpResponse);
 
         OutputStream out = httpResponse.getOutputStream();
         AtomicBoolean aborted = new AtomicBoolean(false);

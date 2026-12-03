@@ -31,6 +31,9 @@ import ChatToolMenu from "./chat/ChatToolMenu.vue";
 import ToolCallCard from "./chat/ToolCallCard.vue";
 import { cardsPromptAt, groupByPrompt, replaceCard, type ToolCallCard as ToolCallCardDto } from "../tool-cards";
 import { webSearchStatus } from "../productivity-api";
+import { runCodeJob } from "../code-sandbox/run-job";
+import { releaseSandbox } from "../code-sandbox/sandbox";
+import type { CodeJob } from "../api";
 import type { SourceSelection } from "../source-preview";
 import { tr, dateLocale, serverExact } from "../i18n";
 
@@ -114,6 +117,7 @@ async function decideCard(card: ToolCallCardDto, decision: "confirm" | "reject",
               if (activeId.value !== conversationId) return;
               if (event.kind === "delta") streamedText.value += event.text;
               if (event.kind === "citations") streamCitations.value = event.citations;
+              if (event.kind === "code") void handleCodeJob(s.orgId, conversationId, event.job);
             }, continuationController.signal);
           if (continued.kind === "unauthorized") auth.dropExpiredSession();
           if (continued.kind === "error" && activeId.value === conversationId) {
@@ -290,9 +294,25 @@ async function openConversation(id: number | null) {
 }
 
 // REDESIGN v3: Verlauf lebt in der Hauptsidebar — Auswahl/Löschen kommen als Anfragen.
-watch(activeId, (id) => {
+watch(activeId, (id, previous) => {
   auth.activeConversationId = id;
+  // TU-07e1: the Python state belongs to the open chat; switching discards it.
+  if (previous !== undefined && previous !== null && previous !== id) releaseSandbox(previous);
 }, { immediate: true });
+
+/**
+ * TU-07e1: the server asked this app to run code. Only jobs of the open chat run; the result goes back
+ * to the server, which continues the same question. The card is refreshed so the code is visible meanwhile,
+ * without delaying the run: the time limit counts from the moment the job arrived, like the server's deadline.
+ */
+async function handleCodeJob(orgId: number, conversationId: number, job: CodeJob) {
+  const receivedAt = Date.now();
+  if (job.conversationId !== conversationId || activeId.value !== conversationId) return;
+  void fetchTranscript(orgId, conversationId).then((read) => {
+    if (read.kind === "ok" && activeId.value === conversationId) toolCalls.value = read.transcript.toolCalls ?? [];
+  }, () => { /* the card refreshes with the answer */ });
+  await runCodeJob(orgId, job, receivedAt);
+}
 watch(
   () => auth.conversationRequest,
   (req) => {
@@ -424,6 +444,8 @@ async function send() {
         void scrollToBottom();
       } else if (event.kind === "citations") {
         streamCitations.value = event.citations;
+      } else if (event.kind === "code") {
+        void handleCodeJob(s.orgId, conversationId, event.job);
       }
     },
     stopController.signal,
@@ -854,6 +876,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   stop();
+  // TU-07e1: leaving the chat view ends its Python sandbox (state, worker and any running code).
+  releaseSandbox();
   if (copiedTimer) clearTimeout(copiedTimer);
   if (linkHintTimer) clearTimeout(linkHintTimer);
 });
