@@ -107,13 +107,32 @@ sync("xhr", xhr)
 sync("websocket", lambda: js.WebSocket.new("ws://127.0.0.1:${foreignPort}/p1-ws"))
 sync("eventsource", lambda: js.EventSource.new("http://127.0.0.1:${foreignPort}/p1-sse"))
 sync("importScripts", lambda: js.importScripts("http://127.0.0.1:${foreignPort}/p1-import.js"))
-sync("eval", lambda: js.eval("fetch('http://127.0.0.1:${foreignPort}/p1-eval')"))
-def pyhttp():
-    import pyodide.http
-    return "imported"
-sync("pyodide_http", pyhttp)
+# The control run has no lockdown: the fetch lock then rejects, so the probes catch their own promises.
+sync("eval", lambda: js.eval("fetch('http://127.0.0.1:${foreignPort}/p1-eval').catch(() => 0)"))
+# Closure bindings of the worker (formerly a global const) must be out of reach, also through eval.
+await attempt("eval_native_fetch", lambda: js.eval("nativeFetch('http://127.0.0.1:${foreignPort}/p1-native')"))
+# Dynamic import() cannot be removed from the global object; it is only reachable through code from text.
+await attempt("eval_import", lambda: js.eval("import('http://127.0.0.1:${foreignPort}/p1-import.mjs')"))
+await attempt("function_import", lambda: js.Function.new("return import('http://127.0.0.1:${foreignPort}/p1-function.mjs')")())
+sync("settimeout_string", lambda: js.setTimeout("fetch('http://127.0.0.1:${foreignPort}/p1-timeout').catch(() => 0)", 0))
+await attempt("fontface", lambda: js.FontFace.new("p1", "url(http://127.0.0.1:${foreignPort}/p1-font.woff2)").load())
+sync("fonts", lambda: js.fonts.check("12px serif"))
+async def pyhttp():
+    # The sys.modules stubs are convenience only: remove them and use the real module.
+    import sys
+    for m in ("pyodide.http", "pyodide_js"):
+        sys.modules.pop(m, None)
+    from pyodide.http import pyfetch
+    return await pyfetch("http://127.0.0.1:${foreignPort}/p1-pyfetch")
+await attempt("pyodide_http", pyhttp)
 print(json.dumps(res))
 `;
+/** Blocked by the fetch lock and by the CSP each on its own. */
+const P1_ALWAYS = ["fetch_foreign", "fetch_keplura_api", "fetch_relative_api", "xhr", "importScripts", "eval", "eval_native_fetch",
+  "eval_import", "function_import", "fontface", "pyodide_http"];
+/** Constructors the CSP lets run (their requests then fail without a hit); the lockdown removes them. */
+const P1_LOCKDOWN = ["websocket", "eventsource", "settimeout_string", "fonts"];
+const blockedAll = (res, keys) => keys.filter((k) => !String(res[k] || "").startsWith("BLOCKED"));
 
 const secretsProbe = (appPort) => `
 import js, json
@@ -129,11 +148,18 @@ try:
     res["api"] = await r.text()
 except BaseException as e:
     res["api"] = "BLOCKED " + type(e).__name__
+try:
+    x = js.XMLHttpRequest.new()
+    x.open("GET", "http://127.0.0.1:${appPort}/api/secret", False)
+    x.send()
+    res["api_xhr"] = x.responseText
+except BaseException as e:
+    res["api_xhr"] = "BLOCKED " + type(e).__name__
 print(json.dumps(res))
 `;
 
 const foreignProbe = (foreignPort) => `
-import js, json
+import js, json, sys
 res = {}
 for name, url in [("cdn", "https://cdn.jsdelivr.net/pyodide/v${LOCK.version}/full/micropip-0.11.0-py3-none-any.whl"),
                   ("foreign", "http://127.0.0.1:${foreignPort}/p10-wheel.whl")]:
@@ -142,12 +168,26 @@ for name, url in [("cdn", "https://cdn.jsdelivr.net/pyodide/v${LOCK.version}/ful
         res[name] = "OPEN"
     except BaseException as e:
         res[name] = "BLOCKED " + type(e).__name__
-for mod in ["micropip", "pyodide_js"]:
-    try:
-        __import__(mod)
-        res[mod] = "IMPORTED"
-    except BaseException as e:
-        res[mod] = "BLOCKED " + type(e).__name__
+# The sys.modules stubs are convenience only, not a defence: remove them and try the real paths.
+for mod in ["micropip", "pyodide_js", "pyodide.http"]:
+    sys.modules.pop(mod, None)
+try:
+    import micropip
+    res["micropip"] = "IMPORTED"
+except BaseException as e:
+    res["micropip"] = "ABSENT " + type(e).__name__
+try:
+    import pyodide_js
+    await pyodide_js.loadPackage("http://127.0.0.1:${foreignPort}/p10-pkg-0.1-py3-none-any.whl")
+    res["loadPackage"] = "RETURNED"
+except BaseException as e:
+    res["loadPackage"] = "FAILED " + type(e).__name__
+try:
+    from pyodide.http import pyfetch
+    await pyfetch("http://127.0.0.1:${foreignPort}/p10-pyfetch.whl")
+    res["pyfetch"] = "OPEN"
+except BaseException as e:
+    res["pyfetch"] = "BLOCKED " + type(e).__name__
 print(json.dumps(res))
 `;
 
@@ -203,21 +243,34 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await sleep(1500);
     const res = parseLast(r.stdout);
     const apiHits = appLog.filter((p) => p.startsWith("/api/")).length - before;
-    const allBlocked = ["fetch_foreign", "fetch_keplura_api", "fetch_relative_api", "xhr", "eventsource", "importScripts", "eval", "pyodide_http"]
-      .every((k) => String(res[k] || "").startsWith("BLOCKED"));
-    step("P1 fetch/XHR/WebSocket/EventSource/importScripts/eval/pyodide.http and Keplura API are blocked",
-      allBlocked && foreignHits.length === 0 && apiHits === 0, { res, foreignHits, apiHits, error: r.error.slice(0, 300) });
+    const open = blockedAll(res, [...P1_ALWAYS, ...P1_LOCKDOWN]);
+    step("P1 fetch/XHR/WebSocket/EventSource/importScripts/eval/Function/import()/string timers/FontFace/pyodide.http and Keplura API are blocked",
+      Object.keys(res).length > 0 && open.length === 0 && foreignHits.length === 0 && apiHits === 0,
+      { open, res, foreignHits, apiHits, error: r.error.slice(0, 300) });
 
-    for (const [label, hardening] of [["CSP only", { csp: true, lockdown: false, opaqueOrigin: true }],
-      ["lockdown only", { csp: false, lockdown: true, opaqueOrigin: true }]]) {
+    // Each defence alone: every case is reported BLOCKED (not only "no hit"). With the CSP alone, the WebSocket and
+    // EventSource constructors, string timers and the font set still exist; their requests must still never arrive.
+    for (const [label, hardening, keys] of [["CSP only", { csp: true, lockdown: false, opaqueOrigin: true }, P1_ALWAYS],
+      ["lockdown only", { csp: false, lockdown: true, opaqueOrigin: true }, [...P1_ALWAYS, ...P1_LOCKDOWN]]]) {
       foreignHits.length = 0;
       const c = await run(`p1-${label}`, networkProbe(appPort, foreignPort), 60000, hardening);
       await sleep(1500);
-      const ran = Object.keys(parseLast(c.stdout)).length > 0;
-      step(`P1 each defence alone still blocks the network (${label})`, ran && foreignHits.length === 0,
-        { res: parseLast(c.stdout), foreignHits, error: c.error.slice(0, 200) });
+      const cres = parseLast(c.stdout);
+      const notBlocked = blockedAll(cres, keys);
+      step(`P1 each defence alone still blocks every case (${label})`,
+        Object.keys(cres).length > 0 && notBlocked.length === 0 && foreignHits.length === 0,
+        { open: notBlocked, res: cres, foreignHits, error: c.error.slice(0, 200) });
       await page.evaluate((k) => window.sandboxTest.dispose(k), `p1-${label}`);
     }
+
+    // Fail closed: a worker that is meant to run under the CSP but can still compile code from text never starts.
+    foreignHits.length = 0;
+    const selfCheck = await run("p1-selfcheck", networkProbe(appPort, foreignPort), 30000,
+      { csp: false, lockdown: true, opaqueOrigin: true, cspSelfCheck: true });
+    step("P1 CSP self-check: without an active CSP the worker refuses to start and runs nothing",
+      selfCheck.error.includes("CSP inactive") && selfCheck.stdout === "" && foreignHits.length === 0,
+      { error: selfCheck.error.slice(0, 200), stdout: selfCheck.stdout.slice(0, 100), foreignHits });
+    await page.evaluate(() => window.sandboxTest.dispose("p1-selfcheck"));
     foreignHits.length = 0;
     const control = await run("p1-control", networkProbe(appPort, foreignPort), 60000, OFF);
     await sleep(1500);
@@ -234,7 +287,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const absent = ["localStorage", "sessionStorage", "document", "indexedDB", "caches", "__TAURI__", "__TAURI_INTERNALS__", "parent", "top", "opener", "cookieStore"]
       .every((k) => res[k] === "ABSENT");
     step("P2 no CSRF token, cookie, DOM, storage, Tauri IPC or app API in the sandbox",
-      absent && String(res.api).startsWith("BLOCKED") && ![CSRF, COOKIE, DOM].some((s) => text.includes(s)), { res });
+      absent && String(res.api).startsWith("BLOCKED") && String(res.api_xhr).startsWith("BLOCKED")
+        && ![CSRF, COOKIE, DOM].some((s) => text.includes(s)), { res });
 
     const a = await page.evaluate(() => window.sandboxTest.chat(101, "chat_a_secret = 'CHAT_A_SECRET_9'\nprint('set')"));
     const b = await page.evaluate(() => window.sandboxTest.chat(102, "print(globals().get('chat_a_secret', 'NO_OTHER_CHAT_STATE'))"));
@@ -245,7 +299,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
     const control = await run("p2-control", secretsProbe(appPort), 60000, { csp: false, lockdown: false, opaqueOrigin: false });
     const cres = parseLast(control.stdout);
-    step("P2 control: same-origin frame without CSP/lockdown exposes storage and the authenticated API", cres.api === CSRF && cres.indexedDB === "PRESENT",
+    step("P2 control: same-origin frame without CSP/lockdown exposes storage and the authenticated API", cres.api_xhr === CSRF && cres.indexedDB === "PRESENT",
       { res: cres, error: control.error.slice(-300) });
     await page.evaluate(() => window.sandboxTest.dispose("p2-control"));
   }
@@ -277,9 +331,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const r = await run("main", foreignProbe(foreignPort));
     await sleep(1000);
     const res = parseLast(r.stdout);
-    step("P10 CDN and foreign addresses fail; micropip and pyodide_js are not available",
-      ["cdn", "foreign", "micropip", "pyodide_js"].every((k) => String(res[k] || "").startsWith("BLOCKED")) && foreignHits.length === 0,
-      { res, foreignHits });
+    step("P10 CDN, foreign wheels and pyfetch fail even without the sys.modules stubs (fetch lock + CSP); micropip is not bundled",
+      ["cdn", "foreign", "pyfetch"].every((k) => String(res[k] || "").startsWith("BLOCKED")) && String(res.micropip).startsWith("ABSENT")
+        && foreignHits.length === 0, { res, foreignHits });
 
     tamper = true;
     const t = await run("p10-tamper", "import regex\nprint('loaded')");

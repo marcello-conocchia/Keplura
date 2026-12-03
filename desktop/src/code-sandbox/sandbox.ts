@@ -82,18 +82,24 @@ async function pinnedAsset(name: string): Promise<ArrayBuffer> {
   return data;
 }
 
-/** Test seam for the browser tests' control runs; production always uses the defaults. */
-export interface SandboxHardening { csp: boolean; lockdown: boolean; opaqueOrigin: boolean }
-const HARDENED: SandboxHardening = { csp: true, lockdown: true, opaqueOrigin: true };
+/**
+ * Test seam for the browser tests' control runs; production always uses the defaults. `cspSelfCheck`
+ * (default: `csp`) makes the worker refuse to start when its CSP is not in force.
+ */
+export interface SandboxHardening { csp: boolean; lockdown: boolean; opaqueOrigin: boolean; cspSelfCheck?: boolean }
+const HARDENED: SandboxHardening = { csp: true, lockdown: true, opaqueOrigin: true, cspSelfCheck: true };
 
 export const SANDBOX_CSP = "default-src 'none'; script-src 'SCRIPT_HASH' blob: 'wasm-unsafe-eval'; worker-src blob:; "
   + "connect-src 'none'; img-src 'none'; style-src 'none'; font-src 'none'; media-src 'none'; frame-src 'none'; "
   + "form-action 'none'; base-uri 'none'";
 
+/** The HTML parser turns CRLF into LF, so the hash must cover LF text (Windows checkouts have CRLF). */
+const FRAME_SOURCE = frameSource.replace(/\r\n?/g, "\n");
+
 async function frameDocument(hardening: SandboxHardening): Promise<string> {
-  const csp = SANDBOX_CSP.replace("SCRIPT_HASH", `sha256-${await base64Sha256(frameSource)}`);
+  const csp = SANDBOX_CSP.replace("SCRIPT_HASH", `sha256-${await base64Sha256(FRAME_SOURCE)}`);
   const meta = hardening.csp ? `<meta http-equiv="Content-Security-Policy" content="${csp}">` : "";
-  return `<!doctype html><html><head><meta charset="utf-8">${meta}</head><body><script>${frameSource}</script></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8">${meta}</head><body><script>${FRAME_SOURCE}</script></body></html>`;
 }
 
 type Pending = { jobId: number; resolve: (r: SandboxResult) => void; timer: ReturnType<typeof setTimeout> };
@@ -186,7 +192,8 @@ export class CodeSandbox {
     switch (m.type) {
       case "frame-ready": {
         const source = workerSource.replace("__VERSION__", LOCK.version)
-          .replace("__LOCKDOWN__", this.hardening.lockdown ? "true" : "false");
+          .replace("__LOCKDOWN__", this.hardening.lockdown ? "true" : "false")
+          .replace("__REQUIRE_CSP__", (this.hardening.cspSelfCheck ?? this.hardening.csp) ? "true" : "false");
         this.post({ type: "start", source });
         this.post({ type: "init", lockFile: lockFileContents() });
         return;
