@@ -873,6 +873,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   stop();
+  // TU-07e1: leaving the chat view ends its Python sandbox (state, worker and any running code).
+  releaseSandbox();
   if (copiedTimer) clearTimeout(copiedTimer);
   if (linkHintTimer) clearTimeout(linkHintTimer);
 });
