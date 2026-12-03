@@ -250,6 +250,28 @@ class CodeInterpreterToolTest {
         assertThat(other.artifacts().getFirst().invalidReason()).isNotNull();
     }
 
+    @Test void aLongErrorKeepsItsFinalExceptionLine() {
+        String error = "Traceback (most recent call last):\n" + "  File \"<exec>\", line 1\n".repeat(200)
+                + "ZeroDivisionError: division by zero";
+        var result = CodeInterpreterToolAdapter.bounded("", "", "", error, List.of());
+        assertThat(result.error()).startsWith("[gekürzt]\n").endsWith("ZeroDivisionError: division by zero");
+        assertThat(result.error()).hasSizeLessThanOrEqualTo(CodeInterpreterToolAdapter.MAX_ERROR + 20);
+        // Short errors stay as they are.
+        assertThat(CodeInterpreterToolAdapter.bounded("", "", "", "ValueError: x", List.of()).error()).isEqualTo("ValueError: x");
+    }
+
+    @Test void maximallyEscapedOutputIsStoredAndReachesTheCard() throws Exception { // P5: no overflow after JSON escaping
+        var channel = new FakeChannel();
+        var future = start(turn(), channel, code("print('\"' * 16000)"));
+        JsonNode job = channel.jobs.getFirst();
+        var result = CodeInterpreterToolAdapter.bounded("\"".repeat(20_000), "\\".repeat(5_000), "\"".repeat(5_000),
+                "\\".repeat(5_000), List.of());
+        assertThat(accept(job, job.path("executionId").asString(), job.path("callId").asString(), 1, 1, 1, SESSION, result))
+                .isEqualTo(CodeExecutionStore.Accepted.OK);
+        assertThat(future.get(5, TimeUnit.SECONDS).text()).contains("\"".repeat(1_000));
+        assertThat(card().status()).isEqualTo("SUCCEEDED");
+    }
+
     @Test void theResultIsInternalSoLaterExternalArgumentsNeedADisclosureConfirmation() throws Exception { // P7
         var channel = new FakeChannel();
         var turn = turn();

@@ -20,7 +20,7 @@ CREATE TABLE code_execution (
     space_id bigint NOT NULL,
     session_hash character varying(64) NOT NULL,
     status character varying(16) NOT NULL,
-    result_json character varying(32000),
+    result_json text,
     created_at timestamp with time zone NOT NULL,
     expires_at timestamp with time zone NOT NULL,
     finished_at timestamp with time zone,
