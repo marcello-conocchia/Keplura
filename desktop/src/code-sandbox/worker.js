@@ -16,14 +16,24 @@
   const post = self.postMessage.bind(self);
 
   // ---- fail-closed CSP self-check (before anything else runs) ---------------------------------------------
-  // The CSP has no 'unsafe-eval'. If JavaScript can be compiled from text here, the CSP did not reach this
-  // worker (e.g. an engine that does not apply the frame's policy to blob workers): refuse to start at all.
+  // The CSP has no 'unsafe-eval' and connect-src 'none'. If JavaScript can be compiled from text here, or a
+  // connection can be opened, the CSP did not reach this worker (e.g. an engine that does not apply the frame's
+  // policy to blob workers): refuse to start at all. The connection probe is a synchronous XHR to a data: URL,
+  // which connect-src covers ('none' matches no scheme) and which never touches the network.
   if (REQUIRE_CSP) {
     let compiled = false;
     try { (0, eval)("0"); compiled = true; } catch { /* blocked by the CSP */ }
     try { new Function(""); compiled = true; } catch { /* blocked by the CSP */ }
-    if (compiled) {
-      post({ type: "crashed", message: "CSP inactive: Die Sandbox ist nicht abgeschottet. Der Code wurde nicht ausgeführt." });
+    let connected = false;
+    try {
+      const probe = new XMLHttpRequest();
+      probe.open("GET", "data:,", false);
+      probe.send();
+      connected = true;
+    } catch { /* blocked by connect-src */ }
+    if (compiled || connected) {
+      const what = compiled ? "script-src" : "connect-src";
+      post({ type: "crashed", message: `CSP inactive (${what}): Die Sandbox ist nicht abgeschottet. Der Code wurde nicht ausgeführt.` });
       self.close();
       return;
     }
@@ -99,6 +109,7 @@
     }
     // Fail closed if any lock did not hold.
     const open = self.fetch !== bundleFetch || NETWORK.some((name) => self[name] !== undefined) || self.eval !== refuse
+      || self.importScripts !== undefined || self.navigator.serviceWorker !== undefined || self.navigator.sendBeacon !== undefined
       || compiles(() => (0, self.eval)("0"))
       || compiles(() => (function () {}).constructor(""))
       || compiles(() => Object.getPrototypeOf(async function () {}).constructor(""))

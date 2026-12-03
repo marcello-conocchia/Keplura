@@ -127,7 +127,11 @@ async def pyhttp():
 await attempt("pyodide_http", pyhttp)
 print(json.dumps(res))
 `;
-/** Blocked by the fetch lock and by the CSP each on its own. */
+/**
+ * Blocked in every mode. fetch, importScripts and pyodide.http are refused by the always-on fetch/importScripts
+ * lock (also in "CSP only"); XHR is the case that shows connect-src alone holds; eval/Function/import() by
+ * script-src or the lockdown; FontFace by font-src or the lockdown.
+ */
 const P1_ALWAYS = ["fetch_foreign", "fetch_keplura_api", "fetch_relative_api", "xhr", "importScripts", "eval", "eval_native_fetch",
   "eval_import", "function_import", "fontface", "pyodide_http"];
 /** Constructors the CSP lets run (their requests then fail without a hit); the lockdown removes them. */
@@ -271,6 +275,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
       selfCheck.error.includes("CSP inactive") && selfCheck.stdout === "" && foreignHits.length === 0,
       { error: selfCheck.error.slice(0, 200), stdout: selfCheck.stdout.slice(0, 100), foreignHits });
     await page.evaluate(() => window.sandboxTest.dispose("p1-selfcheck"));
+    // The same for connect-src alone: script-src is in force (eval stays blocked), but no connection limit.
+    foreignHits.length = 0;
+    const connectCheck = await run("p1-connectcheck", networkProbe(appPort, foreignPort), 30000,
+      { csp: true, lockdown: true, opaqueOrigin: true, cspSelfCheck: true, connectSrc: false });
+    step("P1 CSP self-check: with script-src but without connect-src the worker refuses to start and runs nothing",
+      connectCheck.error.includes("CSP inactive (connect-src)") && connectCheck.stdout === "" && foreignHits.length === 0,
+      { error: connectCheck.error.slice(0, 200), stdout: connectCheck.stdout.slice(0, 100), foreignHits });
+    await page.evaluate(() => window.sandboxTest.dispose("p1-connectcheck"));
     foreignHits.length = 0;
     const control = await run("p1-control", networkProbe(appPort, foreignPort), 60000, OFF);
     await sleep(1500);
@@ -302,6 +314,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     step("P2 control: same-origin frame without CSP/lockdown exposes storage and the authenticated API", cres.api_xhr === CSRF && cres.indexedDB === "PRESENT",
       { res: cres, error: control.error.slice(-300) });
     await page.evaluate(() => window.sandboxTest.dispose("p2-control"));
+  }
+
+  // ---- lifecycle: no frame or sandbox outlives a dispose or release ---------------------------------------------
+  {
+    const d = await page.evaluate(() => window.sandboxTest.disposeWhileStarting());
+    step("lifecycle: dispose while the frame is being prepared attaches no frame", d.framesAdded === 0 && d.error !== "", d);
+    const r = await page.evaluate(() => window.sandboxTest.releaseDuringAttachments(201));
+    step("lifecycle: a release while a job loads its attachments leaves no sandbox; a new job works",
+      !r.lateSandbox && r.framesAfterJob === r.framesAfterRelease && r.fresh === "fresh", r);
   }
 
   // ---- P3: endless loop and memory hog end; the next run works -------------------------------------------------

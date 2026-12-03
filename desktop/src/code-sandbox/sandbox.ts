@@ -84,10 +84,11 @@ async function pinnedAsset(name: string): Promise<ArrayBuffer> {
 
 /**
  * Test seam for the browser tests' control runs; production always uses the defaults. `cspSelfCheck`
- * (default: `csp`) makes the worker refuse to start when its CSP is not in force.
+ * (default: `csp`) makes the worker refuse to start when its CSP is not in force. `connectSrc: false` keeps
+ * the CSP but without any connection limit (no `default-src`/`connect-src`), to test that self-check alone.
  */
-export interface SandboxHardening { csp: boolean; lockdown: boolean; opaqueOrigin: boolean; cspSelfCheck?: boolean }
-const HARDENED: SandboxHardening = { csp: true, lockdown: true, opaqueOrigin: true, cspSelfCheck: true };
+export interface SandboxHardening { csp: boolean; lockdown: boolean; opaqueOrigin: boolean; cspSelfCheck?: boolean; connectSrc?: boolean }
+const HARDENED: SandboxHardening = { csp: true, lockdown: true, opaqueOrigin: true, cspSelfCheck: true, connectSrc: true };
 
 export const SANDBOX_CSP = "default-src 'none'; script-src 'SCRIPT_HASH' blob: 'wasm-unsafe-eval'; worker-src blob:; "
   + "connect-src 'none'; img-src 'none'; style-src 'none'; font-src 'none'; media-src 'none'; frame-src 'none'; "
@@ -97,7 +98,8 @@ export const SANDBOX_CSP = "default-src 'none'; script-src 'SCRIPT_HASH' blob: '
 const FRAME_SOURCE = frameSource.replace(/\r\n?/g, "\n");
 
 async function frameDocument(hardening: SandboxHardening): Promise<string> {
-  const csp = SANDBOX_CSP.replace("SCRIPT_HASH", `sha256-${await base64Sha256(FRAME_SOURCE)}`);
+  let csp = SANDBOX_CSP.replace("SCRIPT_HASH", `sha256-${await base64Sha256(FRAME_SOURCE)}`);
+  if (hardening.connectSrc === false) csp = csp.replace("default-src 'none'; ", "").replace("connect-src 'none'; ", "");
   const meta = hardening.csp ? `<meta http-equiv="Content-Security-Policy" content="${csp}">` : "";
   return `<!doctype html><html><head><meta charset="utf-8">${meta}</head><body><script>${FRAME_SOURCE}</script></body></html>`;
 }
@@ -110,6 +112,8 @@ export class CodeSandbox {
   private ready: Promise<void> | null = null;
   private pending: Pending | null = null;
   private seq = 0;
+  /** Counts destroy()/dispose(); a start that was overtaken by one attaches nothing. */
+  private epoch = 0;
   private readonly onMessage = (event: MessageEvent) => this.handle(event);
 
   constructor(private readonly hardening: SandboxHardening = HARDENED) {}
@@ -148,6 +152,7 @@ export class CodeSandbox {
   }
 
   private destroy() {
+    this.epoch++;
     window.removeEventListener("message", this.onMessage);
     this.frame?.remove();
     this.frame = null;
@@ -159,13 +164,14 @@ export class CodeSandbox {
   }
 
   private readyResolve: (() => void) | null = null;
-  private readyReject: ((e: Error) => void) | null = null;
 
   private start(): Promise<void> {
     if (this.ready) return this.ready;
-    this.ready = new Promise<void>((resolve, reject) => {
+    const epoch = this.epoch;
+    let reject: (e: Error) => void = () => {};
+    this.ready = new Promise<void>((resolve, rej) => {
       this.readyResolve = resolve;
-      this.readyReject = reject;
+      reject = rej;
     });
     void (async () => {
       try {
@@ -175,11 +181,13 @@ export class CodeSandbox {
         frame.setAttribute("tabindex", "-1");
         frame.style.cssText = "position:absolute;width:0;height:0;border:0;visibility:hidden";
         frame.srcdoc = await frameDocument(this.hardening);
+        // Disposed (or timed out) while the document was prepared: attach no frame and no listener.
+        if (epoch !== this.epoch) throw new Error("Die Ausführung wurde abgebrochen.");
         window.addEventListener("message", this.onMessage);
         this.frame = frame;
         document.body.appendChild(frame);
       } catch (e) {
-        this.readyReject?.(e instanceof Error ? e : new Error(String(e)));
+        reject(e instanceof Error ? e : new Error(String(e)));
       }
     })();
     return this.ready;
@@ -245,6 +253,8 @@ function images(value: unknown): SandboxImage[] {
 
 /** One sandbox per open chat; switching the chat (or leaving the chat view) discards the old one. */
 let current: { conversationId: number; sandbox: CodeSandbox } | null = null;
+/** Counts releases: a job that waited across one must not bring a sandbox back. */
+let releases = 0;
 
 export function sandboxFor(conversationId: number): CodeSandbox {
   if (current?.conversationId === conversationId) return current.sandbox;
@@ -253,7 +263,20 @@ export function sandboxFor(conversationId: number): CodeSandbox {
   return current.sandbox;
 }
 
+/**
+ * Taken before a job awaits anything (attachments): {@link SandboxLease.sandbox} returns null when the chat
+ * was switched, the view left or the session ended in between, so no sandbox outlives a release.
+ */
+export interface SandboxLease { sandbox(): CodeSandbox | null }
+
+export function leaseSandbox(conversationId: number): SandboxLease {
+  const at = releases;
+  return { sandbox: () => (releases === at ? sandboxFor(conversationId) : null) };
+}
+
 export function releaseSandbox(conversationId?: number): void {
+  // Counted even without a matching sandbox: a job of that chat may still be loading its attachments.
+  releases++;
   if (!current || (conversationId !== undefined && current.conversationId !== conversationId)) return;
   current.sandbox.dispose();
   current = null;
