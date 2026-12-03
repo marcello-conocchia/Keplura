@@ -183,22 +183,31 @@ public class CodeInterpreterToolAdapter implements ToolAdapter {
         out.append("\n[").append(title).append("]\n").append(value);
     }
 
-    /** Strips control characters except newline and tab, then cuts to {@code max}. */
+    /** Strips control characters except newline and tab, then keeps the first {@code max} characters. */
     static String clean(String raw, int max) {
-        if (raw == null) return "";
-        String s = raw.replaceAll("[\\p{Cntrl}&&[^\\n\\t]]", "");
+        String s = strip(raw);
         return s.length() > max ? s.substring(0, max) + "\n[gekürzt]" : s;
+    }
+
+    /** Like {@link #clean}, but keeps the last {@code max} characters: the final exception line ends an error. */
+    static String cleanTail(String raw, int max) {
+        String s = strip(raw);
+        return s.length() > max ? "[gekürzt]\n" + s.substring(s.length() - max) : s;
+    }
+
+    private static String strip(String raw) {
+        return raw == null ? "" : raw.replaceAll("[\\p{Cntrl}&&[^\\n\\t]]", "");
     }
 
     /**
      * Bounds the client's text: stdout and stderr together at most {@link #MAX_OUTPUT} characters (stdout first),
-     * return value and error each with their own limit.
+     * return value and error each with their own limit. The error keeps its end, like the app's {@code slice(-4000)}.
      */
     static CodeExecutionStore.Submitted bounded(String stdout, String stderr, String result, String error,
                                                 List<CodeExecutionStore.Image> images) {
         String out = clean(stdout, MAX_OUTPUT);
         String err = clean(stderr, Math.max(0, MAX_OUTPUT - out.length()));
-        return new CodeExecutionStore.Submitted(out, err, clean(result, MAX_RESULT), clean(error, MAX_ERROR), List.copyOf(images));
+        return new CodeExecutionStore.Submitted(out, err, clean(result, MAX_RESULT), cleanTail(error, MAX_ERROR), List.copyOf(images));
     }
 
     @Override public String toString() { return "CodeInterpreterToolAdapter"; }
