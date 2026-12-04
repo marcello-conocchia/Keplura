@@ -118,6 +118,13 @@ the first tagged release (planned `0.1.0`, see [docs/RELEASING.md](docs/RELEASIN
 
 ### Fixed
 
+- Deleting a space or an organization now also deletes the tool data of its
+  chats in the same transaction: tool cards with arguments and results,
+  files returned by tools, code interpreter results and the stored question
+  state. Before, only the chats went, and this data stayed in the database.
+  Deleting a single chat removes its tool data in the same transaction too,
+  instead of a best-effort step after the deletion.
+
 - Development profile: the H2 schema is now built by the same Flyway
   migrations as production (PostgreSQL mode, Hibernate only validates).
   Attaching a knowledge base or file to a chat, MCP servers and web search
