@@ -1,0 +1,18 @@
+[Unit]
+Description=Keplura terminal service (TU-07e2 Open Terminal)
+After=local-fs.target
+
+[Service]
+Type=simple
+Environment=KEPLURA_TERMINAL_SOCKET=/run/keplura-terminal/terminal.sock
+Environment=KEPLURA_TERMINAL_CONFIG_FILE=/etc/keplura-terminal/terminal.json
+Environment=KEPLURA_TERMINAL_KEY_FILE=/etc/keplura-terminal/terminal.key
+Environment=KEPLURA_TERMINAL_STATE_DIR=/var/lib/keplura-terminal/state
+ExecStart=/usr/bin/java -Xmx256m -jar /opt/keplura/keplura-server.jar --terminal-service
+Restart=on-failure
+RestartSec=5
+Delegate=yes
+UMask=0027
+
+[Install]
+WantedBy=default.target

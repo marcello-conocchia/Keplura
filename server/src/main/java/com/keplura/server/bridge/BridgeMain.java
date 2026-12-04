@@ -6,13 +6,14 @@ public final class BridgeMain {
 
     public static boolean mode(String argument) {
         return "--mcp-stdio-bridge".equals(argument) || "--mcp-stdio-worker-service".equals(argument)
-                || "--mcp-relay-forwarder".equals(argument);
+                || "--mcp-relay-forwarder".equals(argument) || "--terminal-service".equals(argument);
     }
 
     public static int run(String mode) {
         boolean worker = !"--mcp-stdio-bridge".equals(mode);
         try {
-            if ("--mcp-relay-forwarder".equals(mode)) RelayForwarder.run();
+            if ("--terminal-service".equals(mode)) TerminalService.run(System.getenv());
+            else if ("--mcp-relay-forwarder".equals(mode)) RelayForwarder.run();
             else if (worker) WorkerService.run(System.getenv());
             else StdioBridge.run(System.getenv());
             return 0;
@@ -20,7 +21,8 @@ public final class BridgeMain {
             Thread.currentThread().interrupt();
             return 0;
         } catch (Exception e) {
-            System.err.println(worker ? "stdio worker service refused startup or stopped" : "stdio bridge refused startup or stopped");
+            System.err.println("--terminal-service".equals(mode) ? "terminal service refused startup or stopped"
+                    : worker ? "stdio worker service refused startup or stopped" : "stdio bridge refused startup or stopped");
             return 1;
         }
     }
