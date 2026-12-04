@@ -360,22 +360,9 @@ public class ChatService {
         // visibility predicate, so a race against another delete answers 404
         messageRepository.deleteAllOf(conversation.getId());
         if (toolExecution != null) {
-            // TU-02 housekeeping after commit: cards of a deleted chat are unreachable anyway
-            // (every read/decision re-proves the conversation), so a failure here must never
-            // abort the delete transaction itself.
-            Long deletedId = conversation.getId();
-            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                    new org.springframework.transaction.support.TransactionSynchronization() {
-                        @Override
-                        public void afterCommit() {
-                            try {
-                                toolExecution.deleteCards(deletedId);
-                            } catch (RuntimeException e) {
-                                log.warn("tool call cards not deleted (conversation={}, cause={})",
-                                        deletedId, e.getClass().getSimpleName());
-                            }
-                        }
-                    });
+            // Same transaction: the tool records (cards, artifacts, code results, question state) go with the chat
+            // or not at all. Never a best-effort step after commit that could leave them behind.
+            toolExecution.deleteCards(conversation.getId());
         }
         int removed = conversationRepository.deleteVisible(conversation.getId(), orgId, userId);
         if (removed != 1) {

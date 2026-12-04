@@ -140,6 +140,7 @@ class ChatApiIntegrationTest {
     private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @Autowired private ChatService chatService;
+    @Autowired private org.springframework.transaction.PlatformTransactionManager transactions;
     @Autowired private com.keplura.server.tool.ToolExecutionService realToolExecution;
     @Autowired private com.keplura.server.tool.KnowledgeSearchAdapter knowledgeAdapter;
     @Autowired private com.keplura.server.tool.AttachmentToolAdapter attachmentAdapter;
@@ -900,6 +901,92 @@ class ChatApiIntegrationTest {
         assertThat(List.of("chats","time","tasks","memory","mcp")).extracting(status).containsExactly("CANCELLED","CANCELLED","CANCELLED","PENDING","PENDING");
         assertThat(exchange("PUT",path,a[0],Map.of("memoryEnabled",false)).getStatusCode().value()).isEqualTo(200);
         assertThat(List.of("memory","mcp")).extracting(status).containsExactly("CANCELLED","PENDING");
+    }
+
+    // ---- Tool data never outlives its chat, space or organization (fix before TU-07e2) ----
+
+    /** Seeds one row in every conversation-bound tool table; returns the chat id. */
+    private long seedToolData(String cookie, String org, String space) {
+        long chat=Long.valueOf(createConversation(cookie,org,space,Map.of()));
+        long orgId=Long.valueOf(org), spaceId=Long.valueOf(space);
+        long owner=jdbc.queryForObject("select created_by from chat_conversation where id=?",Long.class,chat);
+        long prompt=9_000_000L+chat;
+        jdbc.update("""
+                insert into tool_call(public_id, conversation_id, user_id, org_id, space_id, adapter, tool_id, function_name, tool_name,
+                  source_name, risk, definition_hash, status, needs_confirmation, created_at, prompt_message_id, arguments_json, result_text)
+                values (?,?,?,?,?,'deletion-seed','deletion-seed:t','f','t','Quelle','READ','h','SUCCEEDED',false,current_timestamp,?,'{"secret":"x"}','secret result')""",
+                java.util.UUID.randomUUID().toString(),chat,owner,orgId,spaceId,prompt);
+        long call=jdbc.queryForObject("select id from tool_call where conversation_id=?",Long.class,chat);
+        jdbc.update("""
+                insert into tool_artifact(public_id, tool_call_id, conversation_id, prompt_message_id, user_id, org_id, space_id, name,
+                  media_type, size_bytes, sha256, data, created_at)
+                values (?,?,?,?,?,?,?,'ergebnis-1.txt','text/plain',6,'h',?,current_timestamp)""",
+                java.util.UUID.randomUUID().toString(),call,chat,prompt,owner,orgId,spaceId,"secret".getBytes());
+        jdbc.update("""
+                insert into code_execution(execution_hash, tool_call_id, conversation_id, prompt_message_id, user_id, org_id, space_id,
+                  session_hash, status, result_json, created_at, expires_at)
+                values (?,?,?,?,?,?,?,'s','DONE','{"stdout":"secret"}',current_timestamp,current_timestamp)""",
+                java.util.UUID.randomUUID().toString().replace("-",""),call,chat,prompt,owner,orgId,spaceId);
+        long execution=jdbc.queryForObject("select id from code_execution where conversation_id=?",Long.class,chat);
+        jdbc.update("insert into code_execution_image(execution_id, position, media_type, data) values (?,0,'image/png',?)",execution,new byte[]{1});
+        jdbc.update("""
+                insert into tool_question(prompt_message_id, conversation_id, user_id, org_id, space_id, prompt_text, dialogue_json,
+                  catalog_json, web_context, created_at)
+                values (?,?,?,?,?,'secret question','[]','[]','',current_timestamp)""",prompt,chat,owner,orgId,spaceId);
+        jdbc.update("insert into tool_execution_guard(prompt_message_id, conversation_id) values (?,?)",prompt,chat);
+        jdbc.update("insert into tool_call_stop(conversation_id, stopped_prompt_id, stopped_at) values (?,?,current_timestamp)",chat,prompt);
+        assertThat(toolRows(chat)).isEqualTo(7);
+        return chat;
+    }
+
+    private int toolRows(long chat) {
+        int n=0;
+        for(String table:List.of("tool_call","tool_artifact","code_execution","tool_question","tool_execution_guard","tool_call_stop")) {
+            n+=jdbc.queryForObject("select count(*) from "+table+" where conversation_id=?",Integer.class,chat);
+        }
+        return n+jdbc.queryForObject("select count(*) from code_execution_image i join code_execution e on e.id=i.execution_id where e.conversation_id=?",Integer.class,chat);
+    }
+
+    @Test void deletingAChatRemovesItsToolData() {
+        var a=fixtureChain(false);
+        long chat=seedToolData(a[0],a[1],a[2]), other=seedToolData(a[0],a[1],a[2]);
+        assertThat(exchange("DELETE",transcriptPath(a[1],String.valueOf(chat)),a[0],null).getStatusCode().value()).isEqualTo(204);
+        assertThat(toolRows(chat)).isZero();
+        assertThat(toolRows(other)).isEqualTo(7);
+    }
+
+    @Test void deletingAChatAndItsToolDataCommitOrRollBackTogether() {
+        var a=fixtureChain(false);
+        long chat=seedToolData(a[0],a[1],a[2]);
+        long owner=jdbc.queryForObject("select created_by from chat_conversation where id=?",Long.class,chat);
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status -> {
+            chatService.deleteConversation(owner,Long.valueOf(a[1]),chat);
+            // Inside the deleting transaction: a best-effort step after commit would still show all rows here.
+            assertThat(toolRows(chat)).isZero();
+            status.setRollbackOnly();
+        });
+        assertThat(toolRows(chat)).isEqualTo(7);
+        assertThat(jdbc.queryForObject("select count(*) from chat_conversation where id=?",Integer.class,chat)).isEqualTo(1);
+    }
+
+    @Test void deletingASpaceRemovesTheToolDataOfAllItsChats() {
+        var a=fixtureChain(false);
+        String otherSpace=createSpace(a[0],a[1],"Other Space "+System.nanoTime());
+        long first=seedToolData(a[0],a[1],a[2]), second=seedToolData(a[0],a[1],a[2]), kept=seedToolData(a[0],a[1],otherSpace);
+        assertThat(exchange("DELETE","/api/v1/orgs/"+a[1]+"/spaces/"+a[2],a[0],null).getStatusCode().value()).isEqualTo(204);
+        assertThat(toolRows(first)).isZero();
+        assertThat(toolRows(second)).isZero();
+        assertThat(toolRows(kept)).isEqualTo(7);
+    }
+
+    @Test void deletingAnOrganizationRemovesTheToolDataOfAllItsChats() {
+        String[] a=fixtureChain(false), b=fixtureChain(false);
+        String otherSpace=createSpace(a[0],a[1],"Other Space "+System.nanoTime());
+        long first=seedToolData(a[0],a[1],a[2]), second=seedToolData(a[0],a[1],otherSpace), kept=seedToolData(b[0],b[1],b[2]);
+        assertThat(exchange("DELETE","/api/v1/orgs/"+a[1],a[0],null).getStatusCode().value()).isEqualTo(204);
+        assertThat(toolRows(first)).isZero();
+        assertThat(toolRows(second)).isZero();
+        assertThat(toolRows(kept)).isEqualTo(7);
     }
 
     // ---- TU-07e1: client code interpreter ----

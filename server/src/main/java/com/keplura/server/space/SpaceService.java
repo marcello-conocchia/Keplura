@@ -141,8 +141,8 @@ public class SpaceService {
 
     /**
      * Deletes a space (org OWNER only): its knowledge bases with all
-     * documents (via {@link SpaceDeletingEvent}, same transaction), its chat
-     * conversations and messages, then the row.
+     * documents and the tool data of its chats (via {@link SpaceDeletingEvent},
+     * same transaction), its chat conversations and messages, then the row.
      */
     @Transactional
     public void deleteSpace(Long userId, Long orgId, Long spaceId) {

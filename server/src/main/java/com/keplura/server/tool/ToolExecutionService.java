@@ -944,12 +944,25 @@ public class ToolExecutionService {
         return true;
     }
 
+    /** Deletes every tool record of the chat. Runs in the caller's transaction, so it commits or rolls back with the chat. */
     public void deleteCards(Long conversationId) {
         artifacts.deleteConversation(conversationId);
         executions.deleteConversation(conversationId);
         questions.delete(conversationId);
         jdbc.update("delete from tool_execution_guard where conversation_id=?",conversationId);
         cards.deleteConversation(conversationId);
+    }
+
+    /**
+     * Space deletion (and org deletion, which deletes every space) removes the chats with a bulk delete.
+     * Published inside that transaction before the chats go, so their tool records go with them.
+     */
+    @org.springframework.context.event.EventListener
+    public void onSpaceDeleting(com.keplura.server.space.SpaceDeletingEvent event) {
+        for (Long chat : jdbc.queryForList("select id from chat_conversation where org_id = ? and space_id = ?",
+                Long.class, event.orgId(), event.spaceId())) {
+            deleteCards(chat);
+        }
     }
 
     /**

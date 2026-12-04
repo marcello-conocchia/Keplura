@@ -1,6 +1,6 @@
 # TU-07e2 — Open Terminal: Arbeitsumgebung mit Shell im isolierten Server-Container
 
-Status: **Spezifiziert, nicht begonnen.** Zweiter Schritt von TU-07e ([Zerlegung](../TOOL_USE_PLAN.md#tu-07-zerlegung)) nach [TU-07e1](TU-07e1-client-code-interpreter.md). Die Oberfläche mit Dateibrowser und Terminalansicht folgt als TU-07e3.
+Status: **Phase 1 (Bauweise und Testplan) freigegeben und auf main** ([Entwurf](TU-07e2-design.md), PR #55, Squash-Merge a82336e; Code- und Security-Review „Freigabe mit Anmerkungen“ auf 340384d, PO 04.12.2026). Voraussetzung für Phase 2: Fix für Werkzeugdaten bei Bereichs- und Org-Löschung (PR #57). Phase 2 (Hauptteil) nicht begonnen. Zweiter Schritt von TU-07e ([Zerlegung](../TOOL_USE_PLAN.md#tu-07-zerlegung)) nach [TU-07e1](TU-07e1-client-code-interpreter.md). Die Oberfläche mit Dateibrowser und Terminalansicht folgt als TU-07e3.
 
 PO-Entscheidungen:
 - 02.12.2026: Open Terminal kommt mit in TU-07e; Freigabe **nur über einen Org-Schalter**, ohne Einzelbestätigung.
