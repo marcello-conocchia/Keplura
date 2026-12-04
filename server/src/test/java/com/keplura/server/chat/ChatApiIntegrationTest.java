@@ -140,6 +140,7 @@ class ChatApiIntegrationTest {
     private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @Autowired private ChatService chatService;
+    @Autowired private org.springframework.transaction.PlatformTransactionManager transactions;
     @Autowired private com.keplura.server.tool.ToolExecutionService realToolExecution;
     @Autowired private com.keplura.server.tool.KnowledgeSearchAdapter knowledgeAdapter;
     @Autowired private com.keplura.server.tool.AttachmentToolAdapter attachmentAdapter;
@@ -913,7 +914,7 @@ class ChatApiIntegrationTest {
         jdbc.update("""
                 insert into tool_call(public_id, conversation_id, user_id, org_id, space_id, adapter, tool_id, function_name, tool_name,
                   source_name, risk, definition_hash, status, needs_confirmation, created_at, prompt_message_id, arguments_json, result_text)
-                values (?,?,?,?,?,'mcp','mcp:t','f','t','Quelle','READ','h','SUCCEEDED',false,current_timestamp,?,'{"secret":"x"}','secret result')""",
+                values (?,?,?,?,?,'deletion-seed','deletion-seed:t','f','t','Quelle','READ','h','SUCCEEDED',false,current_timestamp,?,'{"secret":"x"}','secret result')""",
                 java.util.UUID.randomUUID().toString(),chat,owner,orgId,spaceId,prompt);
         long call=jdbc.queryForObject("select id from tool_call where conversation_id=?",Long.class,chat);
         jdbc.update("""
@@ -946,12 +947,26 @@ class ChatApiIntegrationTest {
         return n+jdbc.queryForObject("select count(*) from code_execution_image i join code_execution e on e.id=i.execution_id where e.conversation_id=?",Integer.class,chat);
     }
 
-    @Test void deletingAChatRemovesItsToolDataInTheSameTransaction() {
+    @Test void deletingAChatRemovesItsToolData() {
         var a=fixtureChain(false);
         long chat=seedToolData(a[0],a[1],a[2]), other=seedToolData(a[0],a[1],a[2]);
         assertThat(exchange("DELETE",transcriptPath(a[1],String.valueOf(chat)),a[0],null).getStatusCode().value()).isEqualTo(204);
         assertThat(toolRows(chat)).isZero();
         assertThat(toolRows(other)).isEqualTo(7);
+    }
+
+    @Test void deletingAChatAndItsToolDataCommitOrRollBackTogether() {
+        var a=fixtureChain(false);
+        long chat=seedToolData(a[0],a[1],a[2]);
+        long owner=jdbc.queryForObject("select created_by from chat_conversation where id=?",Long.class,chat);
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status -> {
+            chatService.deleteConversation(owner,Long.valueOf(a[1]),chat);
+            // Inside the deleting transaction: a best-effort step after commit would still show all rows here.
+            assertThat(toolRows(chat)).isZero();
+            status.setRollbackOnly();
+        });
+        assertThat(toolRows(chat)).isEqualTo(7);
+        assertThat(jdbc.queryForObject("select count(*) from chat_conversation where id=?",Integer.class,chat)).isEqualTo(1);
     }
 
     @Test void deletingASpaceRemovesTheToolDataOfAllItsChats() {
