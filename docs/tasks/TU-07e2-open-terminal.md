@@ -73,13 +73,14 @@ Die Angriffe stehen **vor** dem Code fest. Jede Zeile braucht mindestens einen T
 | T7 | Zugangsdaten im Container: Bridge- oder Startdienst-Token, Datenbank, Provider-Schlüssel, Sitzungen | Container erhält keine Geheimnisse; Token des Startdiensts nur außerhalb | Container: Umgebung, Dateien und `/proc` enthalten keine Geheimnisse (synthetische Werte) |
 | T8 | Ressourcen: Fork-Bombe, Speicherfresser, volle Platte, viele Umgebungen | Grenzen je Container, Kontingent je Volume, Obergrenzen je Org und insgesamt | Container: jede Grenze greift mit festem Fehler, eine Kontrollumgebung bleibt bedienbar |
 | T9 | Prozesse oder Container überleben Leerlauf, Abschalten, Chat-Löschung oder einen Absturz des Startdiensts | Labels je Instanz, Org und Chat; Aufräumen bei Stopp, Löschung und Neustart | Container: alle Fälle einzeln, fremde Instanzen bleiben unberührt |
-| T10 | Daten bleiben zu lange liegen | Löschung nach Frist, bei Chat-, Personen- und Org-Löschung, auch nach Neustart | Integration und Container: Volume nach jedem Auslöser weg |
+| T10 | Daten bleiben zu lange liegen | Löschung nach Frist, bei Chat-, Bereichs-, Personen- und Org-Löschung sowie Mitgliedschaftsentzug, auch nach Neustart; gestoppte Volumes zählen zum Speicherpool | Integration und Container: Volume nach jedem Auslöser weg |
 | T11 | Pfad-Tricks bei Dateiwerkzeugen: `..`, Symlinks nach außen, Gerätedateien, übergroße Dateien | Auflösung im Container unterhalb `/home/user`, keine Symlinks nach außen, Größengrenzen | Unit und Container |
 | T12 | Schädliche Exporte: SVG mit Skript, falscher Typ, übergroße Datei | Artefaktregeln aus TU-06, Prüfung nach Inhalt | Unit und Integration |
 | T13 | Ausgabe enthält Anweisungen an das Modell | Ergebnis bleibt Werkzeugtext ohne Wirkung auf Freigaben | Integration: kein CRITICAL-Aufruf ohne Bestätigung |
 | T14 | Inhalte aus Anhängen fließen über Ergebnisse in externe Werkzeuge | Ergebnis intern, TU-04c | Integration |
 | T15 | Schalter aus, Werkzeugart abgewählt, Dienst nicht aktiviert | Werkzeug nicht angeboten; laufende Befehle abgebrochen, Container gestoppt | Integration |
 | T16 | Manipuliertes oder nachgeladenes Image | Image per Digest, Prüfung beim Start | Unit und Container: anderer Digest startet nicht |
+| T17 | Verspäteter Start, Upload oder Befehl stellt gelöschte Daten wieder her | Dauerhafte Löschaufträge, Grabsteine und Generationsprüfung im Startdienst, Altersgrenze für Nachrichten | Integration und Container: aufgehaltene Nachricht nach Löschung ohne Wirkung |
 
 ## Non-Goals
 
@@ -93,7 +94,7 @@ Die Angriffe stehen **vor** dem Code fest. Jede Zeile braucht mindestens einen T
 ## Acceptance Criteria
 
 1. Die Abwägung zur Bauweise und der Testplan sind vor dem Hauptteil von der unabhängigen Prüfung bewertet.
-2. T1–T16 haben grüne Tests, die ohne die Abwehr rot wären. Die Container-Tests laufen im echten rootless Podman; ihr Nachweis liegt unter `ci/evidence/`.
+2. T1–T17 haben grüne Tests, die ohne die Abwehr rot wären. Die Container-Tests laufen im echten rootless Podman; ihr Nachweis liegt unter `ci/evidence/`.
 3. Die Migration ist additiv.
 4. Imageinhalt, Größe, Digest, Standardgrenzen und die Deklaration der Paketquellen sind im PR und in `docs/development.md` bzw. dem Deployment-Handbuch dokumentiert.
 5. Das Deployment-Handbuch nennt das Restrisiko bei freigegebenen Paketquellen.
