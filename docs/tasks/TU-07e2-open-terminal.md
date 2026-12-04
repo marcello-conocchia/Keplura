@@ -21,9 +21,9 @@ Vergleich: Open WebUI „Open Terminal“ mit `run_command` und `get_process_sta
 
 - **Werkzeuge** über einen eingebauten Adapter der Werkzeugart `terminal`:
   - `run_command(command≤8 000 Zeichen, wait_seconds 0–60)` startet den Befehl in der Umgebung mit `/bin/bash -lc`. Ist er innerhalb von `wait_seconds` fertig, kommen Exit-Code und Ausgabe zurück, sonst eine Prozess-ID.
-  - `get_process_status(process_id, wait_seconds 0–60)` liefert Status, Exit-Code und neue Ausgabe eines Prozesses dieser Umgebung.
+  - `get_process_status(process_id, wait_seconds 0–60)` liefert Status, Exit-Code und die neue Ausgabe seit der letzten Abfrage (Anfang und Ende, gekürzt wie unten) eines Prozesses dieser Umgebung.
   - `list_files(path)`, `read_file(path, offset, limit)` und `write_file(path, content≤200 000 Zeichen)` arbeiten nur unter `/home/user`.
-  - `export_file(path)` gibt bis zu 4 Dateien je Aufruf als Werkzeugartefakte an die Karte, je höchstens 10 MB. Geprüft und angezeigt wird nach den Artefaktregeln aus TU-06.
+  - `export_file(path)` gibt bis zu 4 Dateien je Aufruf als Werkzeugartefakte an die Karte, je höchstens 10 MiB und zusammen höchstens 40 MiB je Frage. Die Summe je Frage zählt die Artefakte aller Werkzeuge; die Grenzen der anderen Werkzeuge (5 MiB je Datei, 10 MiB je Frage) bleiben. Geprüft und angezeigt wird nach den Artefaktregeln aus TU-06.
   - Die Wartezeit zählt gegen das gemeinsame Zeitbudget der Runde; `wait_seconds` wird auf das Restbudget gekürzt.
 - **Risikoklasse READ ohne Einzelbestätigung** (PO 02.12.2026). Grund: Die Befehle wirken nur in der eigenen Umgebung des Chats; außerhalb ändern sie nichts. Die Karte zeigt Befehl bzw. Pfad und Inhalt immer an. Wie bei `execute_code` werden die Argumente nicht privat markiert.
 - **Org-Schalter `terminalEnabled`**, standardmäßig aus. Nur Org-Owner schalten ihn. Jede Änderung wird protokolliert und erhöht eine eigene Revision. Beim Abschalten werden laufende Befehle abgebrochen und alle Container der Org gestoppt; die Dateien folgen der normalen Aufbewahrung. Werkzeugart `terminal` auch in Chat-Auswahl und Modellvorgaben. Angeboten wird das Werkzeug nur, wenn das Deployment den Dienst aktiviert hat.
@@ -31,7 +31,7 @@ Vergleich: Open WebUI „Open Terminal“ mit `run_command` und `get_process_sta
   - Erster Aufruf in einem Chat → der Startdienst legt ein Volume für den Chat an und startet einen Container.
   - Spätere Aufrufe nutzen denselben Container; nach Leerlauf wird er neu gestartet, das Volume bleibt.
   - Der Container stoppt nach 15 Minuten ohne Aufruf; laufende Hintergrundprozesse enden dabei.
-  - Das Volume wird gelöscht 7 Tage nach der letzten Nutzung, beim Löschen des Chats, beim Entfernen der Person aus der Org und beim Löschen der Org.
+  - Das Volume wird gelöscht 7 Tage nach der letzten Nutzung, beim Löschen des Chats oder seines Bereichs, beim Entfernen der Person aus der Org und beim Löschen der Org. Eine Personenlöschung gibt es heute nicht; kommt sie, gilt dasselbe.
   - Frist und Leerlaufzeit sind im Deployment einstellbar, aber höchstens 30 Tage bzw. 60 Minuten.
   - Auch nach einem Neustart des Startdiensts löscht ein Aufräumlauf abgelaufene Volumes.
 - **Dateien aus dem Chat:**
@@ -49,7 +49,7 @@ Vergleich: Open WebUI „Open Terminal“ mit `run_command` und `get_process_sta
   - Keine Freigabe über die Admin-Oberfläche (PO 29.11.2026).
 - **Grenzen je Umgebung:**
   - CPU, Speicher (Vorschlag 1 CPU, 2 GB), Prozesse und Kontingent des Volumes (Vorschlag 2 GB).
-  - Obergrenzen für gleichzeitig laufende Container je Org und insgesamt.
+  - Obergrenzen für gleichzeitig laufende Container je Person, Org und insgesamt sowie für Volumes je Person, Org und insgesamt (endlicher Speicherpool; gestoppte Volumes zählen mit).
   - Ausgabe je Ergebnis höchstens 16 000 Zeichen; bei längerer Ausgabe bleiben Anfang und Ende mit Kürzungsvermerk.
   - Feste Fehlertexte bei Grenzüberschreitung.
 - Das Ergebnis gilt als **interner Inhalt** (`internal`), weil die Umgebung Anhänge enthält. Folgeargumente für externe Werkzeuge werden wie in TU-04c behandelt.
