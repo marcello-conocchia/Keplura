@@ -1,0 +1,62 @@
+ci-local gate — run 20261209-210735  (repo: /home/ci/Keplura)
+head: 664385d | suites: none
+[native reader] 21:07:35: cargo build + cargo test --locked
+[1/4] server  21:07:37: mvn package (skipTests) + chunked surefire, forkCount=1, chunk=12
+  manifest: 118 test classes -> chunks of 12
+  chunk 1 (12 classes) 21:07:50
+  chunk 2 (12 classes) 21:08:48
+  chunk 3 (12 classes) 21:09:28
+  chunk 4 (12 classes) 21:10:23
+  chunk 5 (12 classes) 21:11:04
+  chunk 6 (12 classes) 21:11:31
+  chunk 7 (12 classes) 21:12:12
+  chunk 8 (12 classes) 21:12:37
+  chunk 9 (12 classes) 21:13:02
+  chunk 10 (10 classes) 21:13:29
+[2/4] desktop 21:13:54: npm ci + npm run build (vue-tsc typecheck)
+  desktop 21:14:51: code-sandbox browser tests (TU-07e1)
+[3/4] tauri   21:15:59: cargo check --all-targets (src-tauri, Linux)
+
+  --- stderr
+
+  pkg-config exited with status code 1
+  > PKG_CONFIG_ALLOW_SYSTEM_CFLAGS=1 pkg-config --libs --cflags gdk-3.0 'gdk-3.0 >= 3.22'
+
+  pkg-config output:
+    Package gdk-3.0 was not found in the pkg-config search path.
+    Perhaps you should add the directory containing `gdk-3.0.pc'
+    to the PKG_CONFIG_PATH environment variable
+    Package 'gdk-3.0', required by 'virtual:world', not found
+    Package 'gdk-3.0', required by 'virtual:world', not found
+
+  The system library `gdk-3.0` required by crate `gdk-sys` was not found.
+  The file `gdk-3.0.pc` needs to be installed and the PKG_CONFIG_PATH environment variable must contain its parent directory.
+  The PKG_CONFIG_PATH environment variable is not set.
+
+  HINT: if you have installed the library, try setting PKG_CONFIG_PATH to the directory containing `gdk-3.0.pc`.
+
+warning: build failed, waiting for other jobs to finish...
+
+================= RESULT MATRIX =================
+STAGE                        RESULT NOTE
+server:local-reader          PASS   locked Rust build and FD snapshot regressions
+server:package               PASS   compile + fat jar
+server:chunk-1               PASS   12 classes — [INFO] Tests run: 175, Failures: 0, Errors: 0, Skipped: 5
+server:chunk-2               PASS   12 classes — [INFO] Tests run: 145, Failures: 0, Errors: 0, Skipped: 0
+server:chunk-3               PASS   12 classes — [INFO] Tests run: 141, Failures: 0, Errors: 0, Skipped: 0
+server:chunk-4               PASS   12 classes — [INFO] Tests run: 88, Failures: 0, Errors: 0, Skipped: 0
+server:chunk-5               PASS   12 classes — [INFO] Tests run: 85, Failures: 0, Errors: 0, Skipped: 0
+server:chunk-6               PASS   12 classes — [INFO] Tests run: 113, Failures: 0, Errors: 0, Skipped: 0
+server:chunk-7               PASS   12 classes — [INFO] Tests run: 77, Failures: 0, Errors: 0, Skipped: 2
+server:chunk-8               PASS   12 classes — [INFO] Tests run: 71, Failures: 0, Errors: 0, Skipped: 0
+server:chunk-9               PASS   12 classes — [INFO] Tests run: 136, Failures: 0, Errors: 0, Skipped: 10
+server:chunk-10              PASS   10 classes — [INFO] Tests run: 190, Failures: 0, Errors: 0, Skipped: 0
+server:manifest-audit        PASS   118 classes, each exactly once in 10 chunks
+desktop:build                PASS   npm ci + vue-tsc + vite build
+desktop:code-sandbox         PASS   20/20 steps (Chromium)
+desktop:cargo-check          FAIL   see cargo-check.log
+-------------------------------------------------
+failed stages : 1
+exit code     : 1  (0 green / 1 test-fail / 2 gate-integrity / 3 resource-infra)
+evidence      : /home/ci/Keplura/ci/evidence/20261209-210735
+=================================================
