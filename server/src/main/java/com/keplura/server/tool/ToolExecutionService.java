@@ -426,6 +426,9 @@ public class ToolExecutionService {
         // TU-07e1: the code card always shows its code. The code only goes to the person's own app (never to an
         // external host) and its result is internal and stays on the same card anyway. Only this built-in adapter.
         if(CodeInterpreterToolAdapter.KIND.equals(tool.adapter())) return false;
+        // TU-07e2: the terminal card always shows command, path and content like the code card. The arguments only reach
+        // the chat's own isolated environment; its result is internal. Only this built-in adapter.
+        if(com.keplura.server.terminal.TerminalToolAdapter.KIND.equals(tool.adapter())) return false;
         try {
             var state=questions.find(promptId).orElse(null);
             if(state==null || !state.internalSeen()) return false;

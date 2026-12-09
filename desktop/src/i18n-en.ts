@@ -1103,6 +1103,7 @@ export const EN: Record<string, string> = {
   "Aufgabenlisten im Chat": "Task lists in the chat",
   "Persönliches Gedächtnis": "Personal memory",
   "Code-Interpreter": "Code interpreter",
+  "Terminal (Arbeitsumgebung je Chat)": "Terminal (workspace per chat)",
   "Code-Interpreter freigeben – Python läuft in der App der Person ohne Netzzugriff": "Enable the code interpreter – Python runs in the person's app without network access",
   "Wartet auf Ausführung": "Waiting for execution",
   "Python-Code (läuft in dieser App ohne Netzzugriff)": "Python code (runs in this app without network access)",

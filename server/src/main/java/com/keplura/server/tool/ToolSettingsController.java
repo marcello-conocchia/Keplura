@@ -21,28 +21,40 @@ public class ToolSettingsController {
     /** {@code webSearchAvailable}: a search provider is configured by the platform admin (TU-04d). */
     /** {@code chatToolsEnabled}: chat search, time and chat task tools (TU-07a, d); {@code memoryEnabled}: personal memory (TU-07b). */
     /** {@code codeInterpreterEnabled}: code runs in the person's app (TU-07e1). */
+    /** {@code terminalEnabled}: Open Terminal (TU-07e2); {@code terminalAvailable}: the deployment activated the service. */
     public record Settings(boolean knowledgeEnabled,boolean webSearchEnabled,boolean webSearchAvailable,List<Boundary> servers,
-                           boolean chatToolsEnabled,boolean memoryEnabled,boolean codeInterpreterEnabled) {
+                           boolean chatToolsEnabled,boolean memoryEnabled,boolean codeInterpreterEnabled,boolean terminalEnabled,
+                           boolean terminalAvailable) {
         public Settings(boolean knowledgeEnabled,boolean webSearchEnabled,boolean webSearchAvailable,List<Boundary> servers) {
-            this(knowledgeEnabled,webSearchEnabled,webSearchAvailable,servers,false,false,false);
+            this(knowledgeEnabled,webSearchEnabled,webSearchAvailable,servers,false,false,false,false,false);
         }
     }
     public record Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind,Boolean chatToolsEnabled,
-                        Boolean memoryEnabled,Boolean codeInterpreterEnabled) {
+                        Boolean memoryEnabled,Boolean codeInterpreterEnabled,Boolean terminalEnabled) {
+        public Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind,Boolean chatToolsEnabled,
+                     Boolean memoryEnabled,Boolean codeInterpreterEnabled) {
+            this(knowledgeEnabled,webSearchEnabled,serverId,internal,kind,chatToolsEnabled,memoryEnabled,codeInterpreterEnabled,null);
+        }
         public Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind,Boolean chatToolsEnabled,
                      Boolean memoryEnabled) {
-            this(knowledgeEnabled,webSearchEnabled,serverId,internal,kind,chatToolsEnabled,memoryEnabled,null);
+            this(knowledgeEnabled,webSearchEnabled,serverId,internal,kind,chatToolsEnabled,memoryEnabled,null,null);
         }
         public Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal,String kind) {
-            this(knowledgeEnabled,webSearchEnabled,serverId,internal,kind,null,null,null);
+            this(knowledgeEnabled,webSearchEnabled,serverId,internal,kind,null,null,null,null);
         }
         public Input(Boolean knowledgeEnabled,Boolean webSearchEnabled,Long serverId,Boolean internal) {
-            this(knowledgeEnabled,webSearchEnabled,serverId,internal,null,null,null,null);
+            this(knowledgeEnabled,webSearchEnabled,serverId,internal,null,null,null,null,null);
         }
     }
     private final JdbcTemplate jdbc;
     private com.keplura.server.websearch.WebSearchService webSearch;
+    private com.keplura.server.terminal.TerminalClient terminal;
+    private com.keplura.server.terminal.TerminalMaintenance terminalMaintenance;
     public ToolSettingsController(JdbcTemplate jdbc) { this.jdbc=jdbc; }
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    void setTerminal(com.keplura.server.terminal.TerminalClient terminal,com.keplura.server.terminal.TerminalMaintenance maintenance) {
+        this.terminal=terminal; this.terminalMaintenance=maintenance;
+    }
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     void setWebSearch(com.keplura.server.websearch.WebSearchService webSearch) { this.webSearch=webSearch; }
 
@@ -73,13 +85,14 @@ public class ToolSettingsController {
     @GetMapping
     public Settings get(@PathVariable long orgId,HttpServletRequest request) {
         owner(orgId,request);
-        var flags=jdbc.query("select knowledge_enabled,web_search_enabled,chat_tools_enabled,memory_enabled,code_interpreter_enabled from org_tool_setting where org_id=?",
-                (rs,n)->new boolean[]{rs.getBoolean(1),rs.getBoolean(2),rs.getBoolean(3),rs.getBoolean(4),rs.getBoolean(5)},orgId);
+        var flags=jdbc.query("select knowledge_enabled,web_search_enabled,chat_tools_enabled,memory_enabled,code_interpreter_enabled,terminal_enabled from org_tool_setting where org_id=?",
+                (rs,n)->new boolean[]{rs.getBoolean(1),rs.getBoolean(2),rs.getBoolean(3),rs.getBoolean(4),rs.getBoolean(5),rs.getBoolean(6)},orgId);
         boolean available=false;
         try { available=webSearch!=null && webSearch.enabled(); }
         catch(RuntimeException unreadable) { /* shown as unavailable; the tool itself fails closed */ }
         return new Settings(!flags.isEmpty() && flags.getFirst()[0],!flags.isEmpty() && flags.getFirst()[1],available,boundaries(orgId),
-                !flags.isEmpty() && flags.getFirst()[2],!flags.isEmpty() && flags.getFirst()[3],!flags.isEmpty() && flags.getFirst()[4]);
+                !flags.isEmpty() && flags.getFirst()[2],!flags.isEmpty() && flags.getFirst()[3],!flags.isEmpty() && flags.getFirst()[4],
+                !flags.isEmpty() && flags.getFirst()[5],terminal!=null && terminal.enabled());
     }
     @PutMapping
     @Transactional
@@ -121,6 +134,17 @@ public class ToolSettingsController {
                 cancelPending(orgId,List.of(CodeInterpreterToolAdapter.KIND));
                 // TU-07e1: jobs still waiting for the app end now; a later result is refused.
                 new CodeExecutionStore(jdbc).cancelOrg(orgId,Instant.now());
+            }
+        }
+        if(input.terminalEnabled()!=null) {
+            if(builtinSwitch(orgId,"terminal_enabled","terminal_revision",input.terminalEnabled())) {
+                audit(orgId,userId,null,"terminal",input.terminalEnabled());
+                cancelPending(orgId,List.of(com.keplura.server.terminal.TerminalToolAdapter.KIND));
+                if(!input.terminalEnabled()) {
+                    // TU-07e2 (T15): late messages of the old revision are refused, running commands end with the containers.
+                    jdbc.update("update terminal_environment set generation=generation+1 where org_id=? and state='ACTIVE'",orgId);
+                    if(terminalMaintenance!=null) terminalMaintenance.stopOrgAfterCommit(orgId);
+                }
             }
         }
         if(input.serverId()!=null && input.internal()!=null) {

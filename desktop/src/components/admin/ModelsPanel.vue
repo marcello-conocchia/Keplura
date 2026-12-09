@@ -80,6 +80,7 @@ function toolKindLabel(kind: string) {
     case "tasks": return tr("Aufgabenlisten im Chat");
     case "memory": return tr("Persönliches Gedächtnis");
     case "code": return tr("Code-Interpreter");
+    case "terminal": return tr("Terminal (Arbeitsumgebung je Chat)");
     default: return tr("Rückfragen an die Person");
   }
 }
