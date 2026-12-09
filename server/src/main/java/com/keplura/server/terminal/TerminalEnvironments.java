@@ -74,6 +74,8 @@ public class TerminalEnvironments {
                     var env = rows.getFirst();
                     if (env.orgId() != orgId || env.userId() != userId) return null;
                     if (openJob(env.envId(), KIND_ATTACHMENT)) return new Environment(-1, null, 0, 0, 0, 0, null);
+                    // Using it counts as use: a retention run during this call must not tear it down (rechecked there).
+                    jdbc.update("update terminal_environment set last_used_at=? where env_id=? and state=?", Timestamp.from(now), env.envId(), ACTIVE);
                     return env;
                 });
                 if (result == null) throw new Blocked("refused");

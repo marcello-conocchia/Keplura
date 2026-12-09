@@ -244,7 +244,11 @@ public class TerminalToolAdapter implements ToolAdapter {
             } catch (TerminalClient.TerminalException e) {
                 if (!"deleted".equals(e.code())) throw e;
                 // The service already removed this environment (e.g. its retention): never reuse the ID.
-                environments.retire(env.envId(), clock.get());
+                try {
+                    environments.retire(env.envId(), clock.get());
+                } catch (RuntimeException dbError) {
+                    throw new ToolNotStartedException(UNAVAILABLE);
+                }
                 env = issue(ctx);
                 ensure(env);
             }
