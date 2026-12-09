@@ -20,13 +20,26 @@ final class ChatToolLoop {
     static final int MAX_MODEL_REQUESTS = 5;
     static final String REFUSED = "Weitere Werkzeugaktionen wurden nicht ausgeführt. Bitte stelle dafür einen neuen Auftrag.";
     static final String INTERRUPTED = "Die Antwort wurde gestoppt oder der Chat inzwischen weitergeführt.";
+    static final String OUT_OF_TIME = "Die Modellzeit dieser Frage ist aufgebraucht. Es wurden keine weiteren Werkzeuge aufgerufen.";
+    /** TU-07e2: total model time of the buffered rounds of one request. */
+    static final java.time.Duration MAX_MODEL_TIME = java.time.Duration.ofMinutes(10);
+    /** TU-07e2: SSE comment interval while a round that offers the terminal waits for the model. */
+    static final java.time.Duration KEEP_ALIVE = java.time.Duration.ofSeconds(15);
     private final ToolExecutionService execution;
     private final GatewayClient gateway;
+    private final com.keplura.server.terminal.TerminalRoundSettings terminalRounds;
     private final JsonMapper mapper = JsonMapper.builder().build();
+    java.time.Duration keepAliveInterval = KEEP_ALIVE;
+    java.time.Duration maxModelTime = MAX_MODEL_TIME;
 
     ChatToolLoop(ToolExecutionService execution, GatewayClient gateway) {
+        this(execution, gateway, null);
+    }
+
+    ChatToolLoop(ToolExecutionService execution, GatewayClient gateway, com.keplura.server.terminal.TerminalRoundSettings terminalRounds) {
         this.execution = execution;
         this.gateway = gateway;
+        this.terminalRounds = terminalRounds;
     }
 
     GatewayClient.UpstreamStream run(Long userId, Long orgId, ChatService.TurnContext ctx, String prompt,
@@ -93,6 +106,8 @@ final class ChatToolLoop {
         List<String> used = new ArrayList<>();
         String model = chat.model();
         boolean finishRequested = false;
+        JsonNode presetMaxTokens = body.get("max_tokens");
+        long modelNanos = 0;
 
         for (int request = 0; request < MAX_MODEL_REQUESTS; request++) {
             if (!turn.active()) return interrupted(ctx, model, used);
@@ -122,15 +137,32 @@ final class ChatToolLoop {
             ArrayNode referenceMessages=(ArrayNode)body.get("messages");
             var resolved=execution.resolveDialogue(turn,referenceMessages);
             body.set("messages",resolved.messages());
+            // TU-07e2: rounds that offer the terminal use the deployment's values; every other round the preset's.
+            boolean terminalRound = !finalAnswer && offersTerminal(turn);
+            if (terminalRound && terminalRounds != null && terminalRounds.maxTokens() > 0) body.put("max_tokens", terminalRounds.maxTokens());
+            else if (presetMaxTokens != null) body.set("max_tokens", presetMaxTokens);
+            else body.remove("max_tokens");
+            long timeout = terminalRound && terminalRounds != null && terminalRounds.timeoutSeconds() > 0
+                    ? terminalRounds.timeoutSeconds() : effective.timeoutSeconds();
+            long left = (maxModelTime.toNanos() - modelNanos) / 1_000_000_000L;
+            if (left < 1) return buffered(model, used, OUT_OF_TIME);
+            GatewayProperties roundProps = Math.min(timeout, left) == effective.timeoutSeconds() ? effective
+                    : effective.withTimeoutSeconds(Math.min(timeout, left));
             GatewayClient.BufferedUpstreamResponse response;
+            long roundStart = System.nanoTime();
             try {
-                response = gateway.completeJson(mapper.writeValueAsBytes(body), chat.model(), effective);
+                byte[] requestBody = mapper.writeValueAsBytes(body);
+                response = terminalRound ? withKeepAlive(() -> gateway.completeJson(requestBody, chat.model(), roundProps))
+                        : gateway.completeJson(requestBody, chat.model(), roundProps);
             } catch (GatewayException.ToolsUnsupported unsupported) {
                 if (request == 0 && !continuation) return turn.active() ? null : interrupted(ctx, model, used);
                 throw unsupported; // no retries, even if every earlier attempt was blocked
             } catch (GatewayException failure) {
                 if (!turn.active()) return interrupted(ctx, model, used);
                 throw failure;
+            }
+            finally {
+                modelNanos += System.nanoTime() - roundStart;
             }
             if (!turn.active()) return interrupted(ctx, model, used);
             if(!execution.resolveDialogue(turn,referenceMessages).authorizationStamp().equals(resolved.authorizationStamp())) {
@@ -189,6 +221,40 @@ final class ChatToolLoop {
         // Every path normally returns on the fifth (tools-disabled) request.
         return buffered(model, used, REFUSED);
     }
+
+    private static boolean offersTerminal(ToolExecutionService.ToolTurn turn) {
+        return turn.offered().values().stream().anyMatch(t -> com.keplura.server.terminal.TerminalToolAdapter.KIND.equals(t.adapter()));
+    }
+
+    /**
+     * Waits for the buffered model call on a separate thread while this (request) thread, the only writer of the
+     * answer stream, sends an SSE comment every {@link #KEEP_ALIVE}. Without a bound stream it simply waits.
+     */
+    private GatewayClient.BufferedUpstreamResponse withKeepAlive(java.util.function.Supplier<GatewayClient.BufferedUpstreamResponse> call) {
+        var channel = com.keplura.server.tool.ClientChannel.current();
+        if (channel == null) return call.get();
+        var future = java.util.concurrent.CompletableFuture.supplyAsync(call, KEEP_ALIVE_EXECUTOR);
+        try {
+            while (true) {
+                try {
+                    return future.get(keepAliveInterval.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (java.util.concurrent.TimeoutException quiet) {
+                    channel.keepAlive();
+                }
+            }
+        } catch (java.util.concurrent.ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException runtime) throw runtime;
+            if (e.getCause() instanceof Error error) throw error;
+            throw new GatewayException(HttpStatus.BAD_GATEWAY, "model gateway upstream unreachable");
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new GatewayException(HttpStatus.BAD_GATEWAY, "model gateway upstream unreachable");
+        }
+    }
+
+    private static final java.util.concurrent.ExecutorService KEEP_ALIVE_EXECUTOR =
+            java.util.concurrent.Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("tool-round-", 0).factory());
 
     private GatewayClient.UpstreamStream interrupted(ChatService.TurnContext ctx, String model, List<String> used) {
         ctx.interrupted().set(true);

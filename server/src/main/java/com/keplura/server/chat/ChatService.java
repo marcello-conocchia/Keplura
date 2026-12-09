@@ -139,7 +139,7 @@ public class ChatService {
                                                   com.keplura.server.gateway.GatewayProperties effective,
                                                   boolean webSearch) {
         return toolExecution == null ? null
-                : new ChatToolLoop(toolExecution, gatewayClient).run(userId, orgId, ctx, prompt, chat, effective,
+                : new ChatToolLoop(toolExecution, gatewayClient, terminalRounds).run(userId, orgId, ctx, prompt, chat, effective,
                     () -> refreshToolEvidence(userId,orgId,ctx,chat), webSearch);
     }
 
@@ -184,6 +184,12 @@ public class ChatService {
     private final RuntimeProviderConfigResolver providerResolver;
     private final TransactionTemplate txTemplate;
     private final ObjectMapper mapper = JsonMapper.builder().build();
+
+    private com.keplura.server.terminal.TerminalRoundSettings terminalRounds;
+
+    /** TU-07e2: optional deployment values for rounds that offer the terminal. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setTerminalRoundSettings(com.keplura.server.terminal.TerminalRoundSettings settings) { this.terminalRounds = settings; }
 
     public ChatService(ChatRepository conversationRepository,
                        ChatMessageRepository messageRepository,
@@ -402,7 +408,7 @@ public class ChatService {
                     false, continuation.state().promptId());
         });
         try {
-            return new StreamedTurn(new ChatToolLoop(toolExecution, gatewayClient).resume(ctx, continuation, chat, effective,
+            return new StreamedTurn(new ChatToolLoop(toolExecution, gatewayClient, terminalRounds).resume(ctx, continuation, chat, effective,
                     () -> refreshToolEvidence(userId,orgId,ctx,chat)),
                     new SseTurnObserver(), ctx);
         } catch (GatewayException e) {

@@ -12,6 +12,9 @@ public interface ClientChannel {
     /** Sends one SSE event; {@code false} if the client is gone. Never throws. */
     boolean send(String event, String dataJson);
 
+    /** TU-07e2: an SSE comment that keeps proxies from closing a quiet stream; {@code false} if not sent. Never throws. */
+    default boolean keepAlive() { return false; }
+
     /** SHA-256 (hex) of the HTTP session id that opened the stream; results must come from the same session. */
     String sessionHash();
 

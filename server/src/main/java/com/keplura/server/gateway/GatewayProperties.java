@@ -71,6 +71,12 @@ public record GatewayProperties(String provider,
                 maxRequestBytes, maxResponseBytes, maxMessageChars, maxMessages);
     }
 
+    /** TU-07e2: the same configuration with another per-call timeout for buffered requests. */
+    public GatewayProperties withTimeoutSeconds(long seconds) {
+        return new GatewayProperties(provider, authKind, baseUrl, apiKey, allowedModels, seconds, streamIdleSeconds,
+                streamDeadlineSeconds, maxRequestBytes, maxResponseBytes, maxMessageChars, maxMessages);
+    }
+
     /** True when the preset contract says an Authorization header rides upstream. */
     public boolean sendsAuth() {
         return authKind == ProviderPreset.AuthKind.BEARER;

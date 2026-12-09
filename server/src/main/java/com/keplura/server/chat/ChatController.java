@@ -332,6 +332,22 @@ public class ChatController {
             }
         }
 
+        @Override public boolean keepAlive() {
+            if (broken) return false;
+            try {
+                if (out == null) {
+                    sseHeaders(response);
+                    out = response.getOutputStream();
+                }
+                out.write(": keep-alive\n\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                out.flush();
+                return true;
+            } catch (IOException | RuntimeException e) {
+                broken = true;
+                return false;
+            }
+        }
+
         void endFailed() {
             send("turn", "{\"status\":\"failed\"}");
         }
