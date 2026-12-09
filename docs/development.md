@@ -200,6 +200,30 @@ Icons: generated once with `npx tauri icon <1024x1024 source png>`; only the
 desktop-relevant outputs are committed under `desktop/src-tauri/icons/`
 (android/ios trees removed — this app ships desktop only).
 
+### Open Terminal (TU-07e2)
+
+Server-Teil des Terminals: Paket `com.keplura.server.terminal` (Werkzeuge, Umgebungen,
+Löschaufträge, Abgleich) und `com.keplura.server.bridge.Terminal*` (Startdienst auf dem
+Terminal-Host, `java -jar keplura-server.jar --terminal-service`). Einrichtung, Grenzen und
+Restrisiken: [deploy/README.md](../deploy/README.md#open-terminal-terminal-dienst-tu-07e2).
+
+- **Image** `deploy/terminal/Containerfile`: Debian bookworm-slim per Digest, Python 3 mit
+  numpy, pandas, matplotlib, scipy, openpyxl, lxml, Pillow (Debian-Pakete), dazu per Hash
+  gepinnt XlsxWriter, python-docx, python-pptx; git, curl, ffmpeg, build-essential, zip/unzip.
+  Ohne setuid/setgid-Programme. Größe und Image-ID ergeben sich beim Bau; der Dienst startet nur
+  die in `terminal.json` eingetragene ID.
+- **Standardgrenzen** je Umgebung: 1 CPU, 2 GiB RAM ohne Swap, 64 Prozesse, 2 GiB Volume,
+  kein Netz. Paketquellen (`network=none` aufgehoben nur für exakt deklarierte Hosts über das
+  Relay) sind noch nicht umgesetzt (T5).
+- **Server-Einstellungen:** `keplura.terminal.enabled`, `keplura.terminal.socket`,
+  `keplura.terminal.key-file`, `keplura.terminal.tool-round-max-tokens`,
+  `keplura.terminal.tool-round-timeout-seconds`.
+- **Tests ohne Container:** `TerminalToolTest`, `TerminalDeletionInventoryTest`,
+  `TerminalServiceTest`, `TerminalRoundLoopTest` und die Terminal-Fälle in
+  `ChatApiIntegrationTest` laufen im normalen Build. `TerminalContainerAcceptanceTest` braucht
+  rootless Podman mit vorbereiteten Slots und läuft nur mit gesetzten
+  `KEPLURA_TEST_TERMINAL_*`-Variablen (sonst übersprungen).
+
 ## Desktop ↔ Server communication
 
 End-to-end verified with the **real compiled desktop binary** (not just a browser):

@@ -12,6 +12,17 @@ the first tagged release (planned `0.1.0`, see [docs/RELEASING.md](docs/RELEASIN
 
 ### Added
 
+- Open Terminal, server side (TU-07e2, in progress): with the deployment's
+  terminal service and the new organization switch (off by default, owner only,
+  audited) the model gets a Linux workspace per chat through six tools
+  (`run_command`, `get_process_status`, `list_files`, `read_file`, `write_file`,
+  `export_file`). Each chat has its own hardened rootless container without
+  network; files stay for a limited time and are deleted with the chat, space,
+  organization or membership through durable deletion jobs. Chat attachments
+  appear read-only under `/home/user/uploads`. `write_file` contents up to
+  200 000 characters are stored apart from the card, exports up to 10 MiB per
+  file. Results count as internal content. The card UI follows in TU-07e3.
+
 - Client code interpreter (TU-07e1): with the new organization switch (off by
   default, owner only, audited) the model can run Python through the built-in
   tool `execute_code`. The code runs only in the app, in a pinned, locally

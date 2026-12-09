@@ -488,9 +488,10 @@ wie der stdio-Dienst als eigener rootless-Podman-Dienst unter einem eigenen Kont
 erreicht ihn nur über ein privates Unix-Socket mit eigenem Terminal-Schlüssel. Bauweise und
 Testplan stehen in [docs/tasks/TU-07e2-design.md](../docs/tasks/TU-07e2-design.md).
 
-**Stand:** Image, Dienst und Container-Abnahme sind vorhanden. Noch ausstehend sind die
-Werkzeuge im Chat, der Org-Schalter, die Löschaufträge im Server und Paketquellen über das
-Relay (T5). Bis dahin bleibt das Werkzeug im Chat unsichtbar.
+**Stand:** Image, Dienst, Container-Abnahme, die Werkzeuge im Chat, der Org-Schalter, die
+dauerhaften Löschaufträge und die Anhänge in `uploads` sind vorhanden. Noch ausstehend sind
+Paketquellen über das Relay (T5) und die Oberfläche der Karten (TU-07e3). Ohne Paketquellen
+läuft jede Umgebung ohne Netz.
 
 Einrichtung auf dem Terminal-Host (Ubuntu 24.04, auch WSL2 mit systemd und cgroup v2):
 
@@ -527,6 +528,48 @@ Standardgrenzen je Umgebung: 1 CPU, 2 GiB RAM ohne Swap, 64 Prozesse, 256 MiB `/
 - 2 Volumes je Person, 4 je Org. Gestoppte Volumes zählen mit.
 - Leerlauf-Stopp nach 15 Minuten, höchstens 60.
 - Volume-Frist 7 Tage, höchstens 30.
+
+**Keplura-Server einschalten.** Das Werkzeug erscheint erst, wenn beides gilt:
+- Das Deployment setzt `keplura.terminal.enabled=true`, und der Server kann den Schlüssel unter
+  `keplura.terminal.key-file` lesen (Standard `/etc/keplura/terminal.key`). Das Socket liegt
+  unter `keplura.terminal.socket` (Standard `/run/keplura-terminal/terminal.sock`).
+- Der Org-Owner schaltet „Terminal“ unter Modelle → Werkzeuge ein. Der Schalter ist standardmäßig
+  aus und wird protokolliert. Beim Ausschalten bricht der Server offene Karten ab und stoppt die
+  Umgebungen der Org. Die Volumes bleiben bis zur Frist oder bis „Terminal-Speicher freigeben“.
+
+**Werkzeugrunden mit Terminal.** Die Größe einer mit `write_file` geschriebenen Datei begrenzt
+praktisch das Modell, nicht der Server (höchstens 200 000 Zeichen). Werkzeugrunden senden
+sonst `max_tokens` aus dem Preset (beim Ollama-Preset höchstens 1 024) und warten 30 s
+(`keplura.gateway.timeout-seconds`). Für Runden, die das Terminal anbieten, kann das
+Deployment eigene Werte setzen:
+- `keplura.terminal.tool-round-max-tokens` (höchstens 65 536, `0` = Preset),
+- `keplura.terminal.tool-round-timeout-seconds` (höchstens 300, `0` = Gateway-Wert).
+
+Die Modellzeit aller gepufferten Runden einer Anfrage ist auf 10 Minuten begrenzt. Größere
+Dateien erzeugt das Modell besser per `run_command`. Während einer Runde mit Terminal sendet
+der Server alle 15 s einen SSE-Kommentar (`: keep-alive`). Ein Reverse-Proxy vor Keplura
+braucht für `/api/v1/orgs/*/chat/**` ein Lese-Timeout von mindestens 60 s.
+
+**Datenbankgröße je Chat.** Je Frage speichert Keplura höchstens 40 MiB Exportdateien des
+Terminals (andere Werkzeuge 10 MiB) und 8 Dateiinhalte aus `write_file` mit je höchstens
+200 000 Zeichen (bis etwa 0,8 MB je Inhalt). Bei eingeschaltetem Terminal kommen die
+Originaldateien neuer Anhänge hinzu (höchstens 5 je Chat zu je 10 MB). Alles wird mit dem
+Chat gelöscht.
+
+**Anhänge.** Bei eingeschaltetem Terminal speichert Keplura die Originaldatei neuer Anhänge.
+Sie liegt schreibgeschützt unter `/home/user/uploads/<id>-<name>`. Für ältere Anhänge ohne
+Original stellt das Terminal den Textauszug als `<name>.auszug.txt` mit Kennzeichnung bereit.
+Wissensdaten gelangen nie in die Umgebung.
+
+**Restrisiken (PO-Hinweis):**
+- Inhalte im Terminal gelten als intern. Ein späterer Aufruf eines externen Werkzeugs mit
+  solchen Inhalten braucht die Offenlegungsbestätigung nach TU-04c.
+- Werden später Paketquellen freigegeben (T5, noch nicht umgesetzt), können Daten an diese
+  Dienste abfließen. Das gilt auch für Anhang- oder Wissensinhalte, die das Modell in Befehle
+  schreibt. Die Offenlegungsbestätigung greift dort nicht, weil das Terminal als internes Ziel
+  gilt. Paketquellen nur für vertrauenswürdige, exakt benannte Hosts freigeben.
+- Nach dem Löschen eines einzelnen Anhangs können bereits erzeugte Dateien seinen Inhalt bis zur
+  normalen Frist enthalten.
 
 **Folgen der Standardwerte (PO-Hinweis):**
 - Mit 16 Slots können höchstens 4 Orgs den Pool vollständig belegen.
