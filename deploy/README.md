@@ -480,3 +480,55 @@ BusyBox-Images mit Digest setzen und im Server-Verzeichnis
 `mvn -Dtest=RootlessWorkerProbeTest test` ausführen. Der Test prüft den
 Limits-Check und zwei frische Worker-Container. Für die vollständige Abnahme
 gelten die Pflichttests in der TU-06c-Spezifikation.
+
+## Open Terminal: Terminal-Dienst (TU-07e2)
+
+Der Terminal-Dienst startet je Chat einen eigenen, gehärteten Container mit Shell. Er läuft
+wie der stdio-Dienst als eigener rootless-Podman-Dienst unter einem eigenen Konto. Keplura
+erreicht ihn nur über ein privates Unix-Socket mit eigenem Terminal-Schlüssel. Bauweise und
+Testplan stehen in [docs/tasks/TU-07e2-design.md](../docs/tasks/TU-07e2-design.md).
+
+**Stand:** Image, Dienst und Container-Abnahme sind vorhanden. Noch ausstehend sind die
+Werkzeuge im Chat, der Org-Schalter, die Löschaufträge im Server und Paketquellen über das
+Relay (T5). Bis dahin bleibt das Werkzeug im Chat unsichtbar.
+
+Einrichtung auf dem Terminal-Host (Ubuntu 24.04, auch WSL2 mit systemd und cgroup v2):
+
+1. Pakete `podman`, `xfsprogs` und `uidmap` installieren und ein Dienstkonto ohne Login
+   anlegen, zum Beispiel `keplura-term`, mit subuid/subgid-Bereich.
+2. Slots anlegen (einmalig, als root):
+   `deploy/terminal/setup-slots.sh keplura-term 16 2147483648 200000`.
+   Das Skript legt ein eigenes XFS-Dateisystem mit Projektquoten an, das nur der Pool nutzt.
+   Dazu kommen 16 Slots mit je 2 GiB und 200 000 Inodes. Die ausgegebene fstab-Zeile eintragen.
+3. Image bauen (als Dienstkonto):
+   `podman build --pull=never -f deploy/terminal/Containerfile -t localhost/keplura-terminal:dev deploy/terminal`.
+   Danach die Image-ID ermitteln:
+   `podman image inspect --format '{{.Id}}' localhost/keplura-terminal:dev`.
+   Der Dienst startet nur genau diese ID. Er löst nie einen Tag auf und lädt nie nach.
+4. `/etc/keplura-terminal/terminal.json` nach `deploy/terminal/terminal.example.json`
+   anlegen und dabei `imageId` eintragen. Einen Schlüssel mit mindestens 32 Zeichen erzeugen
+   und unter `/etc/keplura-terminal/terminal.key` ablegen, Rechte `0640`, lesbar nur für
+   Dienstkonto und Keplura.
+5. Dienst starten: `java -jar keplura-server.jar --terminal-service`, Beispielunit
+   `deploy/terminal/terminal.service`. Der Dienst prüft beim Start rootless, cgroup v2, die
+   Image-ID, jede Slot-Quote und die Deckung des Pools. Fehlt eines davon, startet er nicht.
+
+**Container-Abnahme** (T1–T4, T7–T9, T11, T16, Positivläufe): als Dienstkonto. Die Slots
+müssen leer sein, und kein Terminal-Dienst darf auf ihnen laufen.
+
+```bash
+KEPLURA_TEST_TERMINAL_IMAGE_ID=<Image-ID> KEPLURA_TEST_TERMINAL_SLOTS_DIR=/var/lib/keplura-terminal/slots \
+  mvn -f server/pom.xml -Dtest=TerminalContainerAcceptanceTest test
+```
+
+Standardgrenzen je Umgebung: 1 CPU, 2 GiB RAM ohne Swap, 64 Prozesse, 256 MiB `/tmp`,
+64 MiB für Befehlsausgaben, kein Netz (`network=none`, nur Unix-Sockets). Weitere Grenzen:
+- 1 aktive Umgebung je Person, 2 je Org, 8 insgesamt.
+- 2 Volumes je Person, 4 je Org. Gestoppte Volumes zählen mit.
+- Leerlauf-Stopp nach 15 Minuten, höchstens 60.
+- Volume-Frist 7 Tage, höchstens 30.
+
+**Folgen der Standardwerte (PO-Hinweis):**
+- Mit 16 Slots können höchstens 4 Orgs den Pool vollständig belegen.
+- Wer 2 Terminal-Chats hat, löscht einen, bevor ein dritter eine Umgebung bekommt.
+- Volumes werden nie automatisch verdrängt.
