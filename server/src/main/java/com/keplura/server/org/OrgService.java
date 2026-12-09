@@ -201,6 +201,8 @@ public class OrgService {
                 && membershipRepository.countByOrgIdAndRole(orgId, MembershipRole.OWNER) <= 1) {
             throw new LastOwnerException();
         }
+        // TU-07e2: the person's terminal environments of this org get durable deletion jobs (same transaction).
+        events.publishEvent(new MemberRemovingEvent(orgId, memberUserId));
         membershipRepository.delete(target);
         membershipRepository.flush();
         // TU-06b: whoever leaves (or is removed) loses their personal connections of this organization at once.

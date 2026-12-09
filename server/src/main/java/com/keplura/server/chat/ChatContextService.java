@@ -148,6 +148,8 @@ public class ChatContextService {
         Conversation c = require(userId, orgId, conversationId);
         int n = jdbc.update("delete from chat_attachment where id = ? and conversation_id = ?", attachmentId, c.getId());
         if (n == 0) throw new ChatException(HttpStatus.NOT_FOUND, "attachment not found");
+        // TU-07e2: a durable job removes the copy from the chat's terminal environment (same transaction).
+        if (events != null) events.publishEvent(new AttachmentDeletingEvent(c.getId(), attachmentId));
         // TU-04c: open cards that referenced the deleted text end right away (dropping private arguments),
         // not only on the next transcript read. After commit, so a failure can never undo the deletion.
         if (tools == null) return;
@@ -166,6 +168,10 @@ public class ChatContextService {
 
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ChatContextService.class);
     private com.keplura.server.tool.ToolExecutionService tools;
+    private org.springframework.context.ApplicationEventPublisher events;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setEvents(org.springframework.context.ApplicationEventPublisher events) { this.events = events; }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void setToolExecutionService(com.keplura.server.tool.ToolExecutionService tools) { this.tools = tools; }

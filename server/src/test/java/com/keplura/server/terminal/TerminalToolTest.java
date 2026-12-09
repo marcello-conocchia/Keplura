@@ -299,7 +299,7 @@ class TerminalToolTest {
         turn().call("run_command", "{\"command\":\"echo a\"}");
         long generation = jdbc.queryForObject("select generation from terminal_environment where conversation_id=1", Long.class);
         var controller = new ToolSettingsController(jdbc);
-        var maintenance = new TerminalMaintenance(client);
+        var maintenance = new TerminalMaintenance(client, environments);
         var setter = ToolSettingsController.class.getDeclaredMethod("setTerminal", TerminalClient.class, TerminalMaintenance.class);
         setter.setAccessible(true);
         setter.invoke(controller, client, maintenance);
@@ -320,6 +320,48 @@ class TerminalToolTest {
         session.setAttribute(AuthService.SESSION_PRINCIPAL_ATTR, new AuthPrincipal(2L, "member"));
         assertThatThrownBy(() -> controller.put(1, new ToolSettingsController.Input(null, null, null, null, null, null, null, null, true), request))
                 .hasMessageContaining("403");
+    }
+
+    @Test void deletionJobsStayOpenUntilTheServiceConfirmsAndRetryWithBackoff() { // T10, T17
+        turn().call("run_command", "{\"command\":\"echo a\"}");
+        String env = ops("run").getFirst().path("env").asString();
+        environments.deleteAttachment(1, 77, Instant.now());
+        environments.markDeleting(env, Instant.now());
+        var maintenance = new TerminalMaintenance(client, environments);
+        // First attempt fails: both jobs stay open, with a later next attempt.
+        answer = r -> { throw new IllegalStateException("down"); };
+        assertThat(maintenance.runJobs()).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from terminal_deletion_job where done_at is null and attempts=1", Integer.class)).isEqualTo(2);
+        assertThat(maintenance.runJobs()).isZero(); // not due yet: no second call
+        jdbc.update("update terminal_deletion_job set next_attempt_at=current_timestamp");
+        // An answer without confirmation is no confirmation.
+        answer = r -> ok("{}");
+        assertThat(maintenance.runJobs()).isZero();
+        jdbc.update("update terminal_deletion_job set next_attempt_at=current_timestamp");
+        requests.clear();
+        answer = r -> switch (r.path("op").asString()) {
+            case "delete" -> ok("{\"deleted\":true}");
+            case "deleteAttachment" -> ok("{\"removed\":true}");
+            default -> ok("{}");
+        };
+        assertThat(maintenance.runJobs()).isEqualTo(2);
+        assertThat(ops("deleteAttachment").getFirst().path("attachmentId").asLong()).isEqualTo(77);
+        assertThat(ops("delete").getFirst().path("env").asString()).isEqualTo(env);
+        assertThat(jdbc.queryForObject("select count(*) from terminal_deletion_job where done_at is null", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from terminal_environment where env_id=?", Integer.class, env)).isZero();
+        // Reverse reconcile sends the complete list of ACTIVE environments only.
+        turn(1, 2).call("list_files", "{}");
+        String active = ops("list").getLast().path("env").asString();
+        maintenance.reconcile();
+        var reconcile = ops("reconcile").getLast();
+        assertThat(reconcile.path("active")).hasSize(1);
+        assertThat(reconcile.path("active").get(0).asString()).isEqualTo(active);
+        // Without the deployment's service nothing is sent and the jobs stay open.
+        environments.markDeleting(active, Instant.now());
+        requests.clear();
+        var off = new TerminalClient(false, dir.resolve("terminal.key"), (b, d, t) -> { throw new AssertionError("no call"); }, System::currentTimeMillis);
+        assertThat(new TerminalMaintenance(off, environments).runJobs()).isZero();
+        assertThat(jdbc.queryForObject("select count(*) from terminal_deletion_job where done_at is null", Integer.class)).isEqualTo(1);
     }
 
     @Test void clientFramesAcceptOnlyFixedCodesAndBoundedData() throws Exception {

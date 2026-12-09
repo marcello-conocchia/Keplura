@@ -140,6 +140,7 @@ class ChatApiIntegrationTest {
     private org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @Autowired private ChatService chatService;
+    @Autowired private com.keplura.server.terminal.TerminalEnvironments terminalEnvironments;
     @Autowired private org.springframework.transaction.PlatformTransactionManager transactions;
     @Autowired private com.keplura.server.tool.ToolExecutionService realToolExecution;
     @Autowired private com.keplura.server.tool.KnowledgeSearchAdapter knowledgeAdapter;
@@ -987,6 +988,115 @@ class ChatApiIntegrationTest {
         assertThat(toolRows(first)).isZero();
         assertThat(toolRows(second)).isZero();
         assertThat(toolRows(kept)).isEqualTo(7);
+    }
+
+    // ---- TU-07e2: terminal environments never outlive chat, space, org, membership or attachment (T10, T17) ----
+
+    /** Seeds an ACTIVE terminal environment for the chat; returns its env id. */
+    private String seedTerminal(long chat) {
+        var row=jdbc.queryForMap("select org_id, created_by from chat_conversation where id=?",chat);
+        String env=com.keplura.server.terminal.TerminalClient.newId();
+        jdbc.update("""
+                insert into terminal_environment(env_id, org_id, user_id, conversation_id, active_conversation_id, generation, state,
+                  created_at, last_used_at) values (?,?,?,?,?,1,'ACTIVE',current_timestamp,current_timestamp)""",
+                env,row.get("ORG_ID"),row.get("CREATED_BY"),chat,chat);
+        return env;
+    }
+
+    private String terminalState(String env) {
+        return jdbc.queryForObject("select state from terminal_environment where env_id=?",String.class,env);
+    }
+
+    private int openJobs(String env,String kind) {
+        return jdbc.queryForObject("select count(*) from terminal_deletion_job where env_id=? and kind=? and done_at is null",Integer.class,env,kind);
+    }
+
+    @Test void deletingAChatSchedulesItsTerminalEnvironmentInTheSameTransaction() {
+        var a=fixtureChain(false);
+        long chat=Long.valueOf(createConversation(a[0],a[1],a[2],Map.of())), other=Long.valueOf(createConversation(a[0],a[1],a[2],Map.of()));
+        String env=seedTerminal(chat), kept=seedTerminal(other);
+        long owner=jdbc.queryForObject("select created_by from chat_conversation where id=?",Long.class,chat);
+        new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(status -> {
+            chatService.deleteConversation(owner,Long.valueOf(a[1]),chat);
+            assertThat(terminalState(env)).isEqualTo("DELETING");
+            status.setRollbackOnly();
+        });
+        assertThat(terminalState(env)).isEqualTo("ACTIVE");
+        assertThat(openJobs(env,"ENVIRONMENT")).isZero();
+        assertThat(exchange("DELETE",transcriptPath(a[1],String.valueOf(chat)),a[0],null).getStatusCode().value()).isEqualTo(204);
+        assertThat(terminalState(env)).isEqualTo("DELETING");
+        assertThat(openJobs(env,"ENVIRONMENT")).isEqualTo(1);
+        assertThat(terminalState(kept)).isEqualTo("ACTIVE");
+    }
+
+    @Test void deletingASpaceOrAnOrganizationSchedulesTheirTerminalEnvironments() {
+        String[] a=fixtureChain(false), b=fixtureChain(false);
+        String otherSpace=createSpace(a[0],a[1],"Other Space "+System.nanoTime());
+        String inSpace=seedTerminal(Long.valueOf(createConversation(a[0],a[1],a[2],Map.of())));
+        String inOtherSpace=seedTerminal(Long.valueOf(createConversation(a[0],a[1],otherSpace,Map.of())));
+        String otherOrg=seedTerminal(Long.valueOf(createConversation(b[0],b[1],b[2],Map.of())));
+        assertThat(exchange("DELETE","/api/v1/orgs/"+a[1]+"/spaces/"+a[2],a[0],null).getStatusCode().value()).isEqualTo(204);
+        assertThat(terminalState(inSpace)).isEqualTo("DELETING");
+        assertThat(terminalState(inOtherSpace)).isEqualTo("ACTIVE");
+        assertThat(exchange("DELETE","/api/v1/orgs/"+a[1],a[0],null).getStatusCode().value()).isEqualTo(204);
+        assertThat(terminalState(inOtherSpace)).isEqualTo("DELETING");
+        assertThat(openJobs(inSpace,"ENVIRONMENT")+openJobs(inOtherSpace,"ENVIRONMENT")).isEqualTo(2);
+        assertThat(terminalState(otherOrg)).isEqualTo("ACTIVE");
+    }
+
+    @Test void leavingTheOrganizationSchedulesThePersonsTerminalEnvironments() {
+        var a=fixtureChain(false); var b=fixtureChain(false);
+        long org=Long.valueOf(a[1]);
+        long member=jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'",Long.class,Long.valueOf(b[1]));
+        jdbc.update("insert into membership(org_id,user_id,role,created_at) values(?,?,'MEMBER',current_timestamp)",org,member);
+        long memberChat=Long.valueOf(createConversation(b[0],a[1],a[2],Map.of()));
+        String memberEnv=seedTerminal(memberChat), ownerEnv=seedTerminal(Long.valueOf(createConversation(a[0],a[1],a[2],Map.of())));
+        String memberElsewhere=seedTerminal(Long.valueOf(createConversation(b[0],b[1],b[2],Map.of())));
+        assertThat(exchange("DELETE","/api/v1/orgs/"+org+"/members/"+member,a[0],null).getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(terminalState(memberEnv)).isEqualTo("DELETING");
+        assertThat(openJobs(memberEnv,"ENVIRONMENT")).isEqualTo(1);
+        assertThat(terminalState(ownerEnv)).isEqualTo("ACTIVE");
+        assertThat(terminalState(memberElsewhere)).isEqualTo("ACTIVE");
+    }
+
+    @Test void deletingAnAttachmentCreatesADurableJobForTheChatsEnvironment() {
+        var a=fixtureChain(false);
+        long chat=Long.valueOf(createConversation(a[0],a[1],a[2],Map.of()));
+        long user=jdbc.queryForObject("select created_by from chat_conversation where id=?",Long.class,chat);
+        jdbc.update("insert into chat_attachment(conversation_id,filename,text_content,char_count,truncated,created_by,created_at) values(?,'a.txt','x',1,false,?,current_timestamp)",chat,user);
+        long attachment=jdbc.queryForObject("select max(id) from chat_attachment where conversation_id=?",Long.class,chat);
+        String env=seedTerminal(chat);
+        assertThat(exchange("DELETE",transcriptPath(a[1],String.valueOf(chat))+"/attachments/"+attachment,a[0],null).getStatusCode().value()).isEqualTo(204);
+        assertThat(jdbc.queryForObject("select attachment_id from terminal_deletion_job where env_id=? and kind='ATTACHMENT'",Long.class,env)).isEqualTo(attachment);
+        assertThat(terminalState(env)).isEqualTo("ACTIVE");
+    }
+
+    @Test void onlyTheOwnerReleasesTheOrgsTerminalStorageAndItIsAudited() {
+        var a=fixtureChain(false); var b=fixtureChain(false);
+        long org=Long.valueOf(a[1]);
+        long member=jdbc.queryForObject("select user_id from membership where org_id=? and role='OWNER'",Long.class,Long.valueOf(b[1]));
+        jdbc.update("insert into membership(org_id,user_id,role,created_at) values(?,?,'MEMBER',current_timestamp)",org,member);
+        String env=seedTerminal(Long.valueOf(createConversation(a[0],a[1],a[2],Map.of())));
+        String path="/api/v1/orgs/"+org+"/tools/terminal/release";
+        assertThat(exchange("POST",path,b[0],Map.of()).getStatusCode().value()).isEqualTo(403);
+        assertThat(terminalState(env)).isEqualTo("ACTIVE");
+        var released=exchange("POST",path,a[0],Map.of());
+        assertThat(released.getStatusCode().value()).isEqualTo(200);
+        assertThat(released.getBody()).contains("\"scheduled\":1");
+        assertThat(terminalState(env)).isEqualTo("DELETING");
+        assertThat(jdbc.queryForObject("select count(*) from tool_admin_event where org_id=? and action='terminal_release'",Integer.class,org)).isEqualTo(1);
+    }
+
+    @Test void aChatDeletedWithoutTheHookIsCaughtByTheReconcile() {
+        var a=fixtureChain(false);
+        long chat=Long.valueOf(createConversation(a[0],a[1],a[2],Map.of()));
+        String env=seedTerminal(chat), kept=seedTerminal(Long.valueOf(createConversation(a[0],a[1],a[2],Map.of())));
+        jdbc.update("delete from chat_message where conversation_id=?",chat);
+        jdbc.update("delete from chat_conversation where id=?",chat); // test SQL without the hook
+        assertThat(terminalEnvironments.reconcileOrphans(java.time.Instant.now())).isEqualTo(1);
+        assertThat(terminalState(env)).isEqualTo("DELETING");
+        assertThat(openJobs(env,"ENVIRONMENT")).isEqualTo(1);
+        assertThat(terminalState(kept)).isEqualTo("ACTIVE");
     }
 
     // ---- TU-07e1: client code interpreter ----

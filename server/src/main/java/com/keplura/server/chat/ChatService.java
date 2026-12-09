@@ -102,6 +102,11 @@ public class ChatService {
     /** TU-01: einziger Weg zu Werkzeugen; MCP & Co. sind Adapter dahinter. */
     private com.keplura.server.tool.ToolExecutionService toolExecution;
 
+    private org.springframework.context.ApplicationEventPublisher events;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setEvents(org.springframework.context.ApplicationEventPublisher events) { this.events = events; }
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setToolExecutionService(com.keplura.server.tool.ToolExecutionService toolExecution) {
         this.toolExecution = toolExecution;
@@ -364,6 +369,7 @@ public class ChatService {
             // or not at all. Never a best-effort step after commit that could leave them behind.
             toolExecution.deleteCards(conversation.getId());
         }
+        if (events != null) events.publishEvent(new ConversationDeletingEvent(orgId, conversation.getId()));
         int removed = conversationRepository.deleteVisible(conversation.getId(), orgId, userId);
         if (removed != 1) {
             throw new ChatException(HttpStatus.NOT_FOUND, "conversation not found");
