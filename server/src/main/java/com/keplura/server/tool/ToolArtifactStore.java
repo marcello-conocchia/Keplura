@@ -35,6 +35,14 @@ public class ToolArtifactStore {
 
     /** Stores the call's artifacts and returns the placeholder text for the model ("" if there are none). */
     public String store(ToolCallStore.Row card, List<ToolAdapter.Artifact> artifacts, boolean internal) {
+        return store(card, artifacts, internal, MAX_BYTES, MAX_PER_QUESTION);
+    }
+
+    /**
+     * TU-07e2: with the adapter's own limits. {@code perQuestion} bounds the sum of all artifacts of the question,
+     * whichever tool stored them, so a later artifact of an ordinary tool still meets the 10 MB default.
+     */
+    public String store(ToolCallStore.Row card, List<ToolAdapter.Artifact> artifacts, boolean internal, long perFile, long perQuestion) {
         if (artifacts == null || artifacts.isEmpty()) return "";
         StringBuilder notes = new StringBuilder();
         long used = card.promptMessageId() == null ? 0 : usedByQuestion(card.conversationId(), card.promptMessageId());
@@ -47,8 +55,8 @@ public class ToolArtifactStore {
             ArtifactInspector.Verdict verdict = null;
             if (a == null || a.invalidReason() != null) reason = a == null ? "Die Datei ist ungültig." : a.invalidReason();
             else if (data == null || data.length == 0) reason = "Die Datei ist leer.";
-            else if (data.length > MAX_BYTES) reason = "Die Datei ist größer als 5 MB.";
-            else if (used + data.length > MAX_PER_QUESTION) reason = "Die Dateien dieser Frage überschreiten zusammen 10 MB.";
+            else if (data.length > perFile) reason = "Die Datei ist größer als " + (perFile / (1024 * 1024)) + " MB.";
+            else if (used + data.length > perQuestion) reason = "Die Dateien dieser Frage überschreiten zusammen " + (perQuestion / (1024 * 1024)) + " MB.";
             else {
                 verdict = ArtifactInspector.inspect(a.declaredType(), data);
                 reason = verdict.reason();

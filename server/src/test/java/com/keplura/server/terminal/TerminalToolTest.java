@@ -396,6 +396,108 @@ class TerminalToolTest {
         return new DataInputStream(new ByteArrayInputStream(out.toByteArray()));
     }
 
+    @Test void largeWriteContentGoesToThePayloadAndTheCardKeepsOnlyItsProjection() throws Exception { // TU-07e2 limits
+        String content = "ANFANG\n" + "zeile mit \"anführung\" und \\\n".repeat(6_000) + "ENDE";
+        assertThat(content.length()).isGreaterThan(150_000).isLessThanOrEqualTo(TerminalToolAdapter.MAX_CONTENT);
+        String raw = M.createObjectNode().put("path", "notes/gross.txt").put("content", content).toString();
+        assertThat(raw.length()).isGreaterThan(ToolExecutionService.MAX_ARGUMENT_CHARS);
+        answer = r -> r.path("op").asString().equals("write")
+                ? ok("{\"path\":\"/home/user/notes/gross.txt\",\"bytes\":" + r.path("content").asString().length() + "}")
+                : ok("{\"started\":false,\"missing\":[]}");
+        var outcome = turn().call("write_file", raw);
+        assertThat(outcome.invoked()).isTrue();
+        // The service received exactly the full content.
+        assertThat(ops("write").getFirst().path("content").asString()).isEqualTo(content);
+        // The card stores only path, length and hash; the payload keeps the full canonical arguments.
+        String stored = jdbc.queryForObject("select arguments_json from tool_call where function_name='write_file'", String.class);
+        assertThat(stored).doesNotContain("zeile mit").contains("content_sha256").contains("\"content_chars\":" + content.length());
+        assertThat(stored.length()).isLessThan(5_000);
+        String payload = jdbc.queryForObject("select arguments_json from tool_call_payload", String.class);
+        assertThat(M.readTree(payload).path("content").asString()).isEqualTo(content);
+        var view = card("write_file");
+        assertThat(view.argumentFields()).extracting(ToolExecutionService.ArgumentField::name).contains("path", "content_chars", "content_sha256", "content");
+        String preview = view.argumentFields().stream().filter(f -> f.name().equals("content")).findFirst().orElseThrow().value();
+        assertThat(preview).startsWith("ANFANG").endsWith("ENDE").contains("Zeichen ausgelassen");
+        assertThat(preview.length()).isLessThanOrEqualTo(2_200);
+
+        // Owner download: plain text attachment with the fixed headers; everyone else 404.
+        var controller = new com.keplura.server.tool.ToolPayloadController(new com.keplura.server.tool.ToolCallStore(jdbc));
+        var download = controller.content(1, 1, view.id(), request(1));
+        assertThat(download.getStatusCode().value()).isEqualTo(200);
+        assertThat(new String(download.getBody(), StandardCharsets.UTF_8)).isEqualTo(content);
+        assertThat(download.getHeaders().getContentType().toString()).isEqualTo("text/plain;charset=UTF-8");
+        assertThat(download.getHeaders().getFirst("Content-Disposition")).startsWith("attachment").contains("gross.txt");
+        assertThat(download.getHeaders().getFirst("X-Content-Type-Options")).isEqualTo("nosniff");
+        assertThat(download.getHeaders().getFirst("Content-Security-Policy")).contains("sandbox");
+        assertThat(download.getHeaders().getCacheControl()).contains("no-store");
+        assertThat(controller.content(1, 1, view.id(), request(2)).getStatusCode().value()).isEqualTo(404); // colleague
+        assertThat(controller.content(1, 2, view.id(), request(1)).getStatusCode().value()).isEqualTo(404); // other chat
+        assertThat(controller.content(2, 1, view.id(), request(1)).getStatusCode().value()).isEqualTo(404); // other org
+        // A changed payload no longer matches its hash: never served.
+        jdbc.update("update tool_call_payload set arguments_json=replace(arguments_json,'ENDE','BOSE')");
+        assertThat(controller.content(1, 1, view.id(), request(1)).getStatusCode().value()).isEqualTo(404);
+        jdbc.update("delete from tool_call");
+        assertThat(jdbc.queryForObject("select count(*) from tool_call_payload", Integer.class)).isZero();
+    }
+
+    private MockHttpServletRequest request(long user) {
+        var request = new MockHttpServletRequest();
+        var session = new MockHttpSession();
+        session.setAttribute(AuthService.SESSION_PRINCIPAL_ATTR, new AuthPrincipal(user, "p"));
+        request.setSession(session);
+        return request;
+    }
+
+    @Test void payloadLimitsStayPerToolAndPerQuestion() {
+        answer = r -> r.path("op").asString().equals("write") ? ok("{\"path\":\"/home/user/a\",\"bytes\":1}") : ok("{\"started\":false,\"missing\":[]}");
+        // Content above 200 000 characters fails the schema; nothing is written.
+        var tooLong = turn().call("write_file", M.createObjectNode().put("path", "a").put("content", "x".repeat(TerminalToolAdapter.MAX_CONTENT + 1)).toString());
+        assertThat(tooLong.invoked()).isFalse();
+        // Raw text above the write limit is refused before parsing.
+        assertThat(turn().call("write_file", "{\"path\":\"a\",\"content\":\"" + "y".repeat(TerminalToolAdapter.MAX_RAW_WRITE) + "\"}").invoked()).isFalse();
+        // Other terminal tools and other adapters keep the general limit.
+        assertThat(turn().call("run_command", "{\"command\":\"" + "z".repeat(60_000) + "\"}").invoked()).isFalse();
+        assertThat(turn().call("send", "{\"text\":\"" + "z".repeat(60_000) + "\"}").invoked()).isFalse();
+        assertThat(ops("write")).isEmpty();
+        assertThat(ops("run")).isEmpty();
+        // At most 8 payloads per question.
+        var turn = turn();
+        for (int i = 0; i < ToolExecutionService.MAX_PAYLOADS_PER_QUESTION; i++) {
+            assertThat(turn.call("write_file", "{\"path\":\"f" + i + "\",\"content\":\"inhalt\"}").invoked()).isTrue();
+        }
+        // The ninth is refused (today the general call limit of the question already applies first).
+        assertThat(turn.call("write_file", "{\"path\":\"f9\",\"content\":\"inhalt\"}").invoked()).isFalse();
+        assertThat(ops("write")).hasSize(8);
+        assertThat(jdbc.queryForObject("select count(*) from tool_call_payload where prompt_message_id=?", Integer.class, prompt - 1))
+                .isEqualTo(ToolExecutionService.MAX_PAYLOADS_PER_QUESTION);
+    }
+
+    @Test void terminalExportsMayBeLargerThanOtherToolArtifacts() {
+        byte[] big = new byte[7 * 1024 * 1024];
+        java.util.Arrays.fill(big, (byte) 'a');
+        answer = r -> switch (r.path("op").asString()) {
+            case "export" -> new TerminalClient.Reply(M.createObjectNode().put("name", "gross.txt").put("size", big.length), big);
+            default -> ok("{\"started\":false,\"missing\":[]}");
+        };
+        turn().call("export_file", "{\"paths\":[\"gross.txt\"]}");
+        assertThat(card("export_file").artifacts().getFirst().droppedReason()).isNull();
+        // The default stays 5 MiB per file for every other tool.
+        var store = new com.keplura.server.tool.ToolArtifactStore(jdbc);
+        var row = new com.keplura.server.tool.ToolCallStore(jdbc).listOwned(1, 1, 1).getFirst();
+        String notes = store.store(row, List.of(new ToolAdapter.Artifact("x.txt", "text/plain", big)), true);
+        assertThat(notes).contains("größer als 5 MB");
+        // The global export budget refuses a transfer when it is used up.
+        TerminalToolAdapter.EXPORT_BUDGET.acquireUninterruptibly(TerminalToolAdapter.EXPORT_BUDGET.availablePermits());
+        try {
+            requests.clear();
+            var busy = turn().call("export_file", "{\"paths\":[\"gross.txt\"]}");
+            assertThat(busy.text()).contains("zu viele Exporte");
+            assertThat(ops("export")).isEmpty();
+        } finally {
+            TerminalToolAdapter.EXPORT_BUDGET.release(64 * 1024 * 1024);
+        }
+    }
+
     @Test void headTailKeepsBothEnds() {
         String text = "A".repeat(10) + "B".repeat(100) + "C".repeat(10);
         String cut = TerminalToolAdapter.headTail(text, 80);

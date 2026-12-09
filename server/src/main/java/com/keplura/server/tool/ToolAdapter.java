@@ -72,6 +72,37 @@ public interface ToolAdapter {
     default int maxResultChars() { return ToolExecutionService.MAX_RESULT_CHARS; }
 
     /**
+     * TU-07e2: longest raw argument string the model may send for this tool, checked before parsing. Defaults to the
+     * stored limit. Only an adapter with a {@link #storedProjection} may allow more than it can store.
+     */
+    default int maxRawArgumentChars(ToolDefinition tool) { return maxArgumentChars(); }
+
+    /**
+     * TU-07e2: when the full arguments are too large for the card, the adapter names a small projection (e.g. path,
+     * length and SHA-256) that {@code arguments_json} stores instead; the full canonical arguments then go to
+     * {@code tool_call_payload} and are executed only from there. {@code null} = store the arguments as they are.
+     */
+    default JsonNode storedProjection(ToolDefinition tool, JsonNode arguments) { return null; }
+
+    /** Whether this adapter ever stores a {@link #storedProjection} (then cards look up their payload preview). */
+    default boolean usesPayload() { return false; }
+
+    /** Short preview of the projected content for the card (e.g. first and last characters); {@code null} = none. */
+    default String payloadPreview(ToolDefinition tool, JsonNode arguments) { return null; }
+
+    /** Longest full canonical arguments when a {@link #storedProjection} is used. */
+    default int maxPayloadChars(ToolDefinition tool) { return maxArgumentChars(); }
+
+    /** Bounds an over-long result to {@code room} characters. Default: keep the start (TU-07e2: the terminal keeps both ends). */
+    default String bound(String text, int room) { return text.substring(0, room) + "\n[gekürzt]"; }
+
+    /** TU-07e2: largest single artifact of this adapter; the default is the TU-06d limit. */
+    default long maxArtifactBytes() { return ToolArtifactStore.MAX_BYTES; }
+
+    /** Upper bound of all artifacts of one question (of every tool) that this adapter's artifacts may still fill. */
+    default long maxArtifactBytesPerQuestion() { return ToolArtifactStore.MAX_PER_QUESTION; }
+
+    /**
      * Like {@link #invokeWithArtifacts}, with the card that was created for this call (TU-07e1: a client job is bound
      * to it). The card comes from the central service, never from model arguments.
      */

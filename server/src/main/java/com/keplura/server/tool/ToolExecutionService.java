@@ -750,6 +750,20 @@ public class ToolExecutionService {
         return out;
     }
 
+    /** TU-05d: projected tools keep only their projection on a blocked card (never the full payload). */
+    private String storedArguments(ToolDefinition t, JsonNode args) {
+        ToolAdapter adapter = adapters.get(t.adapter());
+        if (args != null && adapter != null) {
+            JsonNode projection;
+            try { projection = adapter.storedProjection(t, args); } catch (RuntimeException e) { return null; }
+            if (projection != null) return cards.canonical(projection, argumentLimit(t));
+        }
+        return cards.canonical(args, argumentLimit(t));
+    }
+
+    /** TU-07e2: payloads (large file contents) per question. */
+    public static final int MAX_PAYLOADS_PER_QUESTION = 8;
+
     private int argumentLimit(ToolDefinition t) {
         ToolAdapter adapter = adapters.get(t.adapter());
         return adapter == null ? MAX_ARGUMENT_CHARS : Math.min(adapter.maxArgumentChars(), ToolCallStore.MAX_STORED_ARGUMENTS_JSON);
@@ -838,14 +852,14 @@ public class ToolExecutionService {
             String notes = "";
             if (result != null && result.artifacts() != null && !result.artifacts().isEmpty() && !adapter.referencesOnly()) {
                 try {
-                    notes = artifacts.store(row, result.artifacts(), t.internal());
+                    notes = artifacts.store(row, result.artifacts(), t.internal(), adapter.maxArtifactBytes(), adapter.maxArtifactBytesPerQuestion());
                 } catch (RuntimeException e) {
                     log.warn("tool artifacts not stored ({})", e.getClass().getSimpleName());
                     notes = "\n[Dateien aus dem Ergebnis konnten nicht gespeichert werden und wurden verworfen.]";
                 }
             }
             int room = Math.max(0, Math.min(adapter.maxResultChars(), ToolCallStore.MAX_RESULT_CHARS) - notes.length() - 16); // "[gekürzt]" must not cut the notes
-            if (text.length() > room) text = text.substring(0, room) + "\n[gekürzt]";
+            if (text.length() > room) text = adapter.bound(text, room);
             text = text + notes;
             if(row.promptMessageId()!=null) {
                 if(adapter.referencesOnly() && mapper.readTree(text).isArray() && !mapper.readTree(text).isEmpty()) {
@@ -1064,6 +1078,7 @@ public class ToolExecutionService {
         JsonNode args;
         try {
             args = row.argumentsJson() == null ? null : mapper.readTree(row.argumentsJson());
+            args = fullArguments(row, args);
         } catch (RuntimeException e) {
             args = null;
         }
@@ -1086,6 +1101,23 @@ public class ToolExecutionService {
         Executed done = execute(bound, checked.fresh(), args, row.id());
         finishCard(row.id(), done);
         return decided(reload(row));
+    }
+
+    /**
+     * TU-07e2: a projected card executes only its stored payload, and only when the payload hash matches and its
+     * projection equals the stored arguments exactly. A card without payload keeps its stored arguments.
+     */
+    private JsonNode fullArguments(ToolCallStore.Row row, JsonNode stored) {
+        ToolAdapter adapter = adapters.get(row.adapter());
+        if (adapter == null || !adapter.usesPayload() || stored == null) return stored;
+        var full = cards.payload(row.id()).orElse(null);
+        if (full == null) return stored; // a projection alone fails the schema check (content missing)
+        JsonNode args = mapper.readTree(full);
+        var definition = new ToolDefinition(row.toolId(), row.adapter(), row.functionName(), row.toolName(), row.sourceId(),
+                row.sourceName(), null, null, row.risk(), true, null);
+        JsonNode projection = adapter.storedProjection(definition, args);
+        if (projection == null || !mapper.writeValueAsString(projection).equals(row.argumentsJson())) return null;
+        return args;
     }
 
     private void finishCard(long cardId, Executed done) {
@@ -1119,6 +1151,10 @@ public class ToolExecutionService {
             } catch (RuntimeException e) {
                 fields.clear(); // the exact text below stays authoritative
             }
+        }
+        if (adapters.containsKey(r.adapter()) && adapters.get(r.adapter()).usesPayload()) {
+            try { cards.payloadPreview(r.id()).ifPresent(preview -> fields.add(new ArgumentField("content", preview))); }
+            catch (RuntimeException e) { /* the projection above stays authoritative */ }
         }
         ToolCallStore.Status status = ToolCallStore.effectiveStatus(r, now);
         ToolContext context=null;
@@ -1442,7 +1478,9 @@ public class ToolExecutionService {
             }
             String raw = rawArguments == null || rawArguments.isBlank() ? "{}" : rawArguments;
             int argumentLimit = argumentLimit(t);
-            if (raw.length() > argumentLimit) return blocked("Die Werkzeugargumente sind zu groß.", t, null);
+            ToolAdapter toolAdapter = adapters.get(t.adapter());
+            int rawLimit = toolAdapter == null ? argumentLimit : Math.max(argumentLimit, toolAdapter.maxRawArgumentChars(t));
+            if (raw.length() > rawLimit) return blocked("Die Werkzeugargumente sind zu groß.", t, null);
             JsonNode args;
             try {
                 args = mapper.readTree(raw);
@@ -1454,9 +1492,24 @@ public class ToolExecutionService {
             String rawInvalid=ToolArgumentValidator.validate(t.inputSchema(),args);
             if(rawInvalid!=null) return blocked(rawInvalid+" Das Werkzeug wurde nicht aufgerufen.",t,null);
             // Store and execute exactly one canonical text; too large → blocked, never replaced.
-            String canonical = cards.canonical(args, argumentLimit);
-            if (canonical == null) return blocked("Die Werkzeugargumente sind zu groß.", t, null);
-            args = mapper.readTree(canonical);
+            // TU-07e2: a projected tool stores a small projection on the card and the full canonical text as payload.
+            JsonNode projection = toolAdapter == null ? null : toolAdapter.storedProjection(t, args);
+            String payload = null;
+            String canonical;
+            if (projection != null) {
+                payload = mapper.writeValueAsString(args);
+                if (payload.length() > toolAdapter.maxPayloadChars(t)) return blocked("Die Werkzeugargumente sind zu groß.", t, null);
+                if (promptMessageId != null && cards.payloadsOfQuestion(ctx.conversationId(), promptMessageId) >= MAX_PAYLOADS_PER_QUESTION) {
+                    return blocked("Je Frage sind höchstens " + MAX_PAYLOADS_PER_QUESTION + " große Dateiinhalte möglich. Es wurde nichts ausgeführt.", t, null);
+                }
+                args = mapper.readTree(payload);
+                canonical = cards.canonical(toolAdapter.storedProjection(t, args), argumentLimit);
+                if (canonical == null) return blocked("Die Werkzeugargumente sind zu groß.", t, null);
+            } else {
+                canonical = cards.canonical(args, argumentLimit);
+                if (canonical == null) return blocked("Die Werkzeugargumente sind zu groß.", t, null);
+                args = mapper.readTree(canonical);
+            }
             String invalid = ToolArgumentValidator.validate(t.inputSchema(), args);
             if (invalid != null) return blocked(invalid + " Das Werkzeug wurde nicht aufgerufen.", t, args);
             if (dependent && duplicateAction(ctx,promptMessageId,t,args)) {
@@ -1493,6 +1546,10 @@ public class ToolExecutionService {
                     return new Outcome("Der Chat wurde inzwischen weitergeführt oder gestoppt. Der Aufruf wurde nicht vorgelegt "
                             + "und nicht ausgeführt.", false, t.toolName());
                 }
+                if (payload != null && !storePayload(pending.get(), t, args, payload)) {
+                    cards.cancel(pending.get().id(), wallClock.get());
+                    return new Outcome("Der Aufruf konnte nicht zur Bestätigung vorgelegt werden. Er wurde nicht ausgeführt.", false, t.toolName());
+                }
                 pendingConfirmation = true;
                 if (asking) {
                     askPending = true;
@@ -1512,6 +1569,11 @@ public class ToolExecutionService {
                 log.warn("tool call card not stored ({})", e.getClass().getSimpleName());
                 return new Outcome("Das Werkzeug konnte nicht sicher protokolliert werden. Es wurde nicht aufgerufen.",
                         false, t.toolName());
+            }
+            if (payload != null && !storePayload(card, t, args, payload)) {
+                Executed failed = new Executed(null, false, false, "Das Werkzeug konnte nicht sicher protokolliert werden. Es wurde nicht aufgerufen.", 0);
+                finishCard(card.id(), failed);
+                return new Outcome(failed.error(), false, t.toolName(), null, card.publicId());
             }
             JsonNode boundArgs = args;
             Executed done = serialized(ctx, promptMessageId, () -> {
@@ -1534,12 +1596,22 @@ public class ToolExecutionService {
                     adapters.get(t.adapter()).referencesOnly()?card.publicId():null,card.publicId());
         }
 
+        private boolean storePayload(ToolCallStore.Row card, ToolDefinition t, JsonNode args, String payload) {
+            try {
+                cards.savePayload(card, payload, ToolCallStore.sha256(payload), adapters.get(t.adapter()).payloadPreview(t, args));
+                return true;
+            } catch (RuntimeException e) {
+                log.warn("tool call payload not stored ({})", e.getClass().getSimpleName());
+                return false;
+            }
+        }
+
         /** Sperrfall; für ein angebotenes Werkzeug entsteht eine ehrliche Karte (best effort). */
         private Outcome blocked(String reason, ToolDefinition t, JsonNode args) {
             String argumentCardId=null;
             if (t != null) {
                 try {
-                    var row=cards.create(ctx, promptMessageId, t, definitionHash(t), cards.canonical(args, argumentLimit(t)), ToolCallStore.Status.BLOCKED,
+                    var row=cards.create(ctx, promptMessageId, t, definitionHash(t), storedArguments(t, args), ToolCallStore.Status.BLOCKED,
                             t.risk() == ToolRisk.CRITICAL || (parentCallId!=null && t.risk()!=ToolRisk.READ), reason, wallClock.get(),
                             t.risk()!=ToolRisk.READ ? parentCallId : null,false,privateArguments(promptMessageId,t,args));
                     argumentCardId=row.map(ToolCallStore.Row::publicId).orElse(null);

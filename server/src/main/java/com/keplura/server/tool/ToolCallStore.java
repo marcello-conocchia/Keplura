@@ -340,6 +340,56 @@ public class ToolCallStore {
                 status.name(), result, error == null ? null : cap(error, 300), Timestamp.from(now), id);
     }
 
+    /** TU-07e2: full arguments of a projected card (with the SHA-256 of exactly this text). */
+    public void savePayload(Row card, String argumentsJson, String sha256, String preview) {
+        jdbc.update("insert into tool_call_payload(tool_call_id, conversation_id, prompt_message_id, arguments_json, sha256, preview, created_at) values(?,?,?,?,?,?,?)",
+                card.id(), card.conversationId(), card.promptMessageId(), argumentsJson, sha256, preview, Timestamp.from(Instant.now()));
+    }
+
+    /** Short preview of the payload for the card (never the whole content). */
+    public Optional<String> payloadPreview(long cardId) {
+        return jdbc.query("select preview from tool_call_payload where tool_call_id = ?", (rs, n) -> rs.getString(1), cardId)
+                .stream().filter(java.util.Objects::nonNull).findFirst();
+    }
+
+    /** Full arguments of the card, only when their hash still matches the stored one. */
+    public Optional<String> payload(long cardId) {
+        return jdbc.query("select arguments_json, sha256 from tool_call_payload where tool_call_id = ?",
+                (rs, n) -> new String[]{rs.getString(1), rs.getString(2)}, cardId).stream()
+                .filter(p -> sha256(p[0]).equals(p[1])).map(p -> p[0]).findFirst();
+    }
+
+    /**
+     * Full arguments of a card for exactly its owner, organization and chat, while the person is still a member and
+     * the hash matches; otherwise empty (the caller answers 404).
+     */
+    public Optional<String> ownedPayload(String publicId, long userId, long orgId, long conversationId) {
+        if (publicId == null || publicId.length() != 36) return Optional.empty();
+        return jdbc.query("""
+                select p.arguments_json, p.sha256 from tool_call_payload p
+                join tool_call t on t.id=p.tool_call_id and t.conversation_id=p.conversation_id
+                join chat_conversation c on c.id=t.conversation_id and c.org_id=t.org_id and c.created_by=t.user_id
+                where t.public_id=? and t.user_id=? and t.org_id=? and t.conversation_id=?
+                and exists(select 1 from membership m where m.org_id=c.org_id and m.user_id=c.created_by)""",
+                (rs, n) -> new String[]{rs.getString(1), rs.getString(2)}, publicId, userId, orgId, conversationId).stream()
+                .filter(p -> sha256(p[0]).equals(p[1])).map(p -> p[0]).findFirst();
+    }
+
+    public int payloadsOfQuestion(long conversationId, long promptMessageId) {
+        Integer n = jdbc.queryForObject("select count(*) from tool_call_payload where conversation_id = ? and prompt_message_id = ?",
+                Integer.class, conversationId, promptMessageId);
+        return n == null ? 0 : n;
+    }
+
+    public static String sha256(String text) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     public void deleteConversation(long conversationId) {
         jdbc.update("delete from tool_call where conversation_id = ?", conversationId);
         jdbc.update("delete from tool_call_stop where conversation_id = ?", conversationId);

@@ -158,6 +158,48 @@ public class TerminalToolAdapter implements ToolAdapter {
     /** Output (≤ 16 000) plus frame and up to four file notes stay below the stored 19 980 characters. */
     @Override public int maxResultChars() { return 19_000; }
 
+    /** TU-07e2: raw model text for write_file (escaped content up to 200 000 characters); all other tools keep 48 000. */
+    public static final int MAX_RAW_WRITE = 1_300_000;
+    /** Longest full canonical write_file arguments (stored as payload, never on the card). */
+    public static final int MAX_PAYLOAD = 1_250_000;
+    /** Exports of the terminal: 10 MiB per file, 40 MiB per question. */
+    public static final long MAX_EXPORT_BYTES = 10L * 1024 * 1024;
+    public static final long MAX_EXPORT_BYTES_PER_QUESTION = 40L * 1024 * 1024;
+    private static final int PREVIEW = 2_000;
+
+    @Override public int maxRawArgumentChars(ToolDefinition tool) {
+        return WRITE.equals(tool.functionName()) ? MAX_RAW_WRITE : maxArgumentChars();
+    }
+
+    @Override public int maxPayloadChars(ToolDefinition tool) { return WRITE.equals(tool.functionName()) ? MAX_PAYLOAD : maxArgumentChars(); }
+
+    @Override public boolean usesPayload() { return true; }
+
+    /** write_file stores only path, length and SHA-256 of the content on the card; the content goes to the payload. */
+    @Override public JsonNode storedProjection(ToolDefinition tool, JsonNode args) {
+        if (!WRITE.equals(tool.functionName()) || args == null || !args.isObject()) return null;
+        var content = args.get("content");
+        if (content == null || !content.isString()) return null;
+        String text = content.asString();
+        var projection = M.createObjectNode();
+        if (args.has("path")) projection.set("path", args.get("path"));
+        projection.put("content_chars", text.length());
+        projection.put("content_sha256", ToolCallStore.sha256(text));
+        return projection;
+    }
+
+    @Override public String payloadPreview(ToolDefinition tool, JsonNode args) {
+        if (!WRITE.equals(tool.functionName()) || args == null) return null;
+        return headTail(clean(args.path("content").asString(""), Integer.MAX_VALUE), PREVIEW);
+    }
+
+    /** Keeps the start and the end of the output (error messages are usually at the end). */
+    @Override public String bound(String text, int room) { return headTail(text, room); }
+
+    @Override public long maxArtifactBytes() { return MAX_EXPORT_BYTES; }
+
+    @Override public long maxArtifactBytesPerQuestion() { return MAX_EXPORT_BYTES_PER_QUESTION; }
+
     /** The switch revision while enabled, else {@code null}. */
     Long enabledRevision(long orgId) {
         var rows = jdbc.queryForList("select terminal_revision from org_tool_setting where org_id=? and terminal_enabled=true",
@@ -306,26 +348,47 @@ public class TerminalToolAdapter implements ToolAdapter {
         return new Result("Geschrieben: " + clean(reply.path("path").asString(""), 4200) + " (" + reply.path("bytes").asLong(0) + " Bytes).");
     }
 
+    /**
+     * TU-07e2: global budget of export bytes the server processes at the same time (64 MiB). Each file reserves the
+     * largest possible size before its transfer; the reservation lasts until the call's result is built.
+     */
+    static final java.util.concurrent.Semaphore EXPORT_BUDGET = new java.util.concurrent.Semaphore(64 * 1024 * 1024);
+    static final String EXPORT_BUSY = "Gerade laufen zu viele Exporte gleichzeitig. Die Datei wurde nicht übertragen; bitte später erneut versuchen.";
+
     private Result export(TerminalEnvironments.Environment env, JsonNode args) throws TerminalClient.TerminalException {
         List<Artifact> artifacts = new ArrayList<>();
         StringBuilder text = new StringBuilder("Dateien für die Person:");
         int index = 0;
-        for (JsonNode path : args.path("paths")) {
-            if (++index > MAX_EXPORTS) break;
-            try {
-                var reply = client.call(envRequest("export", env).put("path", path.asString("")), null, Duration.ofSeconds(90));
-                byte[] data = reply.data();
-                String name = reply.json().path("name").asString("datei");
-                if (data == null || reply.json().path("size").asLong(-1) != data.length) {
-                    artifacts.add(new Artifact(name, null, null, "Die Datei kam unvollständig an."));
-                } else {
-                    artifacts.add(new Artifact(name, declaredType(name), data));
+        int reserved = 0;
+        try {
+            for (JsonNode path : args.path("paths")) {
+                if (++index > MAX_EXPORTS) break;
+                if (!EXPORT_BUDGET.tryAcquire((int) MAX_EXPORT_BYTES)) {
+                    text.append("\n- ").append(clean(path.asString(""), 300)).append(": ").append(EXPORT_BUSY);
+                    continue;
                 }
-            } catch (TerminalClient.TerminalException e) {
-                text.append("\n- ").append(clean(path.asString(""), 300)).append(": ").append(ERRORS.getOrDefault(e.code(), UNAVAILABLE));
+                reserved += (int) MAX_EXPORT_BYTES;
+                exportOne(env, path, artifacts, text);
             }
+        } finally {
+            if (reserved > 0) EXPORT_BUDGET.release(reserved);
         }
         return new Result(text.toString(), artifacts);
+    }
+
+    private void exportOne(TerminalEnvironments.Environment env, JsonNode path, List<Artifact> artifacts, StringBuilder text) {
+        try {
+            var reply = client.call(envRequest("export", env).put("path", path.asString("")), null, Duration.ofSeconds(90));
+            byte[] data = reply.data();
+            String name = reply.json().path("name").asString("datei");
+            if (data == null || reply.json().path("size").asLong(-1) != data.length) {
+                artifacts.add(new Artifact(name, null, null, "Die Datei kam unvollständig an."));
+            } else {
+                artifacts.add(new Artifact(name, declaredType(name), data));
+            }
+        } catch (TerminalClient.TerminalException e) {
+            text.append("\n- ").append(clean(path.asString(""), 300)).append(": ").append(ERRORS.getOrDefault(e.code(), UNAVAILABLE));
+        }
     }
 
     /** Only text formats need a declaration; binary formats are recognized from their content (TU-06 rules). */

@@ -38,3 +38,19 @@ CREATE TABLE terminal_deletion_job (
 );
 CREATE INDEX terminal_deletion_job_open_idx ON terminal_deletion_job (done_at, next_attempt_at);
 CREATE INDEX terminal_deletion_job_env_idx ON terminal_deletion_job (env_id, done_at);
+
+-- Full content of a terminal write_file (up to 200 000 characters) bound to its card. arguments_json holds only path,
+-- character count and SHA-256 (the projection); execution uses this payload after the hash check. Goes with the card.
+-- preview: first and last 1 000 characters of the content, so the transcript never reads the whole payload.
+CREATE TABLE tool_call_payload (
+    tool_call_id bigint NOT NULL,
+    conversation_id bigint NOT NULL,
+    prompt_message_id bigint,
+    arguments_json text NOT NULL,
+    sha256 character varying(64) NOT NULL,
+    preview character varying(2200),
+    created_at timestamp with time zone NOT NULL,
+    CONSTRAINT tool_call_payload_pkey PRIMARY KEY (tool_call_id),
+    CONSTRAINT fk_tool_call_payload_call FOREIGN KEY (tool_call_id) REFERENCES tool_call (id) ON DELETE CASCADE
+);
+CREATE INDEX tool_call_payload_question_idx ON tool_call_payload (conversation_id, prompt_message_id);
