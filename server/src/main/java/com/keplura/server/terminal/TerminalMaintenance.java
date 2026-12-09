@@ -38,15 +38,28 @@ public class TerminalMaintenance {
     });
     private long ticks;
 
+    /** Days without use after which the server deletes an environment (the service's own retention is the backup). */
+    private final int retentionDays;
+
     @org.springframework.beans.factory.annotation.Autowired
-    public TerminalMaintenance(TerminalClient client, TerminalEnvironments environments) {
-        this(client, environments, Instant::now);
+    public TerminalMaintenance(TerminalClient client, TerminalEnvironments environments,
+                               @org.springframework.beans.factory.annotation.Value("${keplura.terminal.retention-days:7}") int retentionDays) {
+        this(client, environments, Instant::now, retentionDays);
+    }
+
+    TerminalMaintenance(TerminalClient client, TerminalEnvironments environments) {
+        this(client, environments, Instant::now, 7);
     }
 
     TerminalMaintenance(TerminalClient client, TerminalEnvironments environments, Supplier<Instant> clock) {
+        this(client, environments, clock, 7);
+    }
+
+    TerminalMaintenance(TerminalClient client, TerminalEnvironments environments, Supplier<Instant> clock, int retentionDays) {
         this.client = client;
         this.environments = environments;
         this.clock = clock;
+        this.retentionDays = Math.max(1, Math.min(retentionDays, 30));
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -62,7 +75,8 @@ public class TerminalMaintenance {
         try {
             if (ticks++ % 20 == 0) reconcile();
             runJobs();
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
+            // Never let one failure end the periodic schedule.
             log.warn("terminal maintenance failed ({})", e.getClass().getSimpleName());
         }
     }
@@ -107,6 +121,8 @@ public class TerminalMaintenance {
 
     synchronized void reconcile() {
         Instant now = clock.get();
+        int expired = environments.expire(now.minus(Duration.ofDays(retentionDays)), now);
+        if (expired > 0) log.info("terminal retention: {} environment(s) scheduled for deletion", expired);
         int orphans = environments.reconcileOrphans(now);
         if (orphans > 0) log.info("terminal reconcile: {} orphaned environment(s) scheduled for deletion", orphans);
         int overdue = environments.openJobsOlderThan(now.minus(Duration.ofHours(1)));

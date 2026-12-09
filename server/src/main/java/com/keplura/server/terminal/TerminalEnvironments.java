@@ -186,6 +186,31 @@ public class TerminalEnvironments {
         jdbc.update("delete from terminal_deletion_job where done_at is not null and done_at<?", Timestamp.from(cutoff));
     }
 
+    /**
+     * Retention (design: "Fristablauf" is a server deletion path): ACTIVE rows unused since {@code cutoff} become
+     * DELETING with a durable job, so the chat gets a new environment ID next time. IDs are never reused.
+     */
+    public int expire(Instant cutoff, Instant now) {
+        var expired = jdbc.queryForList("select env_id from terminal_environment where state=? and last_used_at<?",
+                String.class, ACTIVE, Timestamp.from(cutoff));
+        for (String envId : expired) {
+            tx.executeWithoutResult(status -> {
+                var still = jdbc.queryForList("select env_id from terminal_environment where env_id=? and state=? and last_used_at<? for update",
+                        String.class, envId, ACTIVE, Timestamp.from(cutoff));
+                if (!still.isEmpty()) markDeleting(envId, now);
+            });
+        }
+        return expired.size();
+    }
+
+    /** The service reports the environment as deleted (e.g. its own retention): retire the row with a durable job. */
+    public void retire(String envId, Instant now) {
+        tx.executeWithoutResult(status -> {
+            jdbc.queryForList("select env_id from terminal_environment where env_id=? for update", String.class, envId);
+            markDeleting(envId, now);
+        });
+    }
+
     /** Orphans: ACTIVE rows whose chat, membership or org is gone (a path without the hook, or a test SQL delete). */
     public int reconcileOrphans(Instant now) {
         var orphans = jdbc.queryForList("""

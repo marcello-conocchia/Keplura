@@ -236,17 +236,18 @@ public class TerminalToolAdapter implements ToolAdapter {
         if (!SCHEMAS.containsKey(fn) || !KIND.equals(tool.adapter())) throw new ToolNotStartedException(UNAVAILABLE);
         int budget = remainingSeconds(card);
         if (budget <= 0) throw new ToolNotStartedException(BUDGET);
-        TerminalEnvironments.Environment env;
-        try {
-            env = environments.issue(ctx.orgId(), ctx.userId(), ctx.conversationId(), clock.get());
-        } catch (TerminalEnvironments.Blocked blocked) {
-            throw new ToolNotStartedException(ERRORS.getOrDefault(blocked.getMessage(), UNAVAILABLE));
-        } catch (RuntimeException e) {
-            throw new ToolNotStartedException(UNAVAILABLE);
-        }
+        TerminalEnvironments.Environment env = issue(ctx);
         boolean handedOver = false;
         try {
-            ensure(env);
+            try {
+                ensure(env);
+            } catch (TerminalClient.TerminalException e) {
+                if (!"deleted".equals(e.code())) throw e;
+                // The service already removed this environment (e.g. its retention): never reuse the ID.
+                environments.retire(env.envId(), clock.get());
+                env = issue(ctx);
+                ensure(env);
+            }
             handedOver = RUN.equals(fn) || WRITE.equals(fn);
             Result result = switch (fn) {
                 case RUN -> run(env, args, budget);
@@ -267,6 +268,16 @@ public class TerminalToolAdapter implements ToolAdapter {
             String text = ERRORS.getOrDefault(code, UNAVAILABLE);
             if (NOT_STARTED.contains(code)) throw new ToolNotStartedException(text);
             throw new ToolInvocationException(text);
+        }
+    }
+
+    private TerminalEnvironments.Environment issue(ToolContext ctx) {
+        try {
+            return environments.issue(ctx.orgId(), ctx.userId(), ctx.conversationId(), clock.get());
+        } catch (TerminalEnvironments.Blocked blocked) {
+            throw new ToolNotStartedException(ERRORS.getOrDefault(blocked.getMessage(), UNAVAILABLE));
+        } catch (RuntimeException e) {
+            throw new ToolNotStartedException(UNAVAILABLE);
         }
     }
 

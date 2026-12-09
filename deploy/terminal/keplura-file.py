@@ -133,6 +133,10 @@ def read_file(request):
                 break
             line = raw.decode("utf-8", errors="replace")
             if chars + len(line) > MAX_READ_CHARS:
+                if not lines:
+                    # A single line longer than the limit: return its start, so the next offset moves past it.
+                    lines.append(line[:MAX_READ_CHARS] + "\n[Zeile gekürzt]\n")
+                    chars = MAX_READ_CHARS
                 more = True
                 break
             lines.append(line)

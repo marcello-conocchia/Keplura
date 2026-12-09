@@ -527,7 +527,11 @@ Standardgrenzen je Umgebung: 1 CPU, 2 GiB RAM ohne Swap, 64 Prozesse, 256 MiB `/
 - 1 aktive Umgebung je Person, 2 je Org, 8 insgesamt.
 - 2 Volumes je Person, 4 je Org. Gestoppte Volumes zählen mit.
 - Leerlauf-Stopp nach 15 Minuten, höchstens 60.
-- Volume-Frist 7 Tage, höchstens 30.
+- Volume-Frist 7 Tage, höchstens 30. Die Frist läuft auf dem Server
+  (`keplura.terminal.retention-days`, Standard 7): Er setzt unbenutzte Umgebungen auf
+  `DELETING` und erzeugt einen dauerhaften Löschauftrag, eine Umgebungs-ID wird nie wieder
+  vergeben. `retentionDays` des Diensts ist nur die Absicherung und sollte mindestens so groß
+  sein wie der Serverwert.
 
 **Keplura-Server einschalten.** Das Werkzeug erscheint erst, wenn beides gilt:
 - Das Deployment setzt `keplura.terminal.enabled=true`, und der Server kann den Schlüssel unter

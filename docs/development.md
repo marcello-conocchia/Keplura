@@ -216,7 +216,7 @@ Restrisiken: [deploy/README.md](../deploy/README.md#open-terminal-terminal-diens
   kein Netz. Paketquellen (`network=none` aufgehoben nur für exakt deklarierte Hosts über das
   Relay) sind noch nicht umgesetzt (T5).
 - **Server-Einstellungen:** `keplura.terminal.enabled`, `keplura.terminal.socket`,
-  `keplura.terminal.key-file`, `keplura.terminal.tool-round-max-tokens`,
+  `keplura.terminal.key-file`, `keplura.terminal.retention-days`, `keplura.terminal.tool-round-max-tokens`,
   `keplura.terminal.tool-round-timeout-seconds`.
 - **Tests ohne Container:** `TerminalToolTest`, `TerminalDeletionInventoryTest`,
   `TerminalServiceTest`, `TerminalRoundLoopTest` und die Terminal-Fälle in

@@ -730,7 +730,7 @@ final class TerminalService implements AutoCloseable {
             }
         }
         var reply = BridgeWire.JSON.createObjectNode();
-        if (unknown.size() > Math.max(2, occupied / 4)) {
+        if (unknown.size() > 2 || unknown.size() * 4 > occupied) { // design: more than 2 OR more than a quarter
             System.err.println("terminal reconcile withheld: " + unknown.size() + " unknown environments");
             return Reply.of(reply.put("deleted", 0).put("withheld", unknown.size()));
         }
@@ -753,7 +753,8 @@ final class TerminalService implements AutoCloseable {
             checkExecSessions();
             if (ticks % 6 == 0) idleAndRetention();
             if (ticks % 60 == 0) poolBlocked = !runtime.covered(config);
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | Error e) {
+            // Never let one failure (even OutOfMemoryError) cancel the periodic schedule.
             System.err.println("terminal maintenance step failed");
         }
     }
@@ -762,7 +763,14 @@ final class TerminalService implements AutoCloseable {
     void checkExecSessions() throws IOException {
         for (var env : List.copyOf(running.values())) {
             int granted = env.inflight.get();
-            int sessions = runtime.execSessions(env.name);
+            int sessions;
+            try {
+                sessions = runtime.execSessions(env.name);
+            } catch (IOException | RuntimeException e) {
+                // One container that cannot be inspected (e.g. removed outside the service) must not block the others.
+                System.err.println("terminal exec check skipped for one environment");
+                continue;
+            }
             if (sessions > granted) {
                 if (++env.overruns >= 2) {
                     System.err.println("terminal exec sessions exceeded grants; container stopped");

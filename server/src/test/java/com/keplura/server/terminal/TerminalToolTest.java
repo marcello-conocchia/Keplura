@@ -83,7 +83,12 @@ class TerminalToolTest {
             JsonNode request = M.readTree(new String(body, StandardCharsets.UTF_8));
             requests.add(request);
             if (data != null) uploads.put(request.path("name").asString(), data);
-            return answer.apply(request);
+            try {
+                return answer.apply(request);
+            } catch (RuntimeException e) {
+                if (e.getCause() instanceof TerminalClient.TerminalException refused) throw refused;
+                throw e;
+            }
         }, System::currentTimeMillis);
         environments = new TerminalEnvironments(jdbc, new DataSourceTransactionManager(ds));
         service = service(client);
@@ -534,6 +539,40 @@ class TerminalToolTest {
         assertThat(TerminalToolAdapter.uploadName("..../" + "x".repeat(300), true)).hasSizeLessThanOrEqualTo(120)
                 .matches("[A-Za-z0-9][A-Za-z0-9._-]{0,119}");
         assertThat(TerminalToolAdapter.uploadName("äöü", false)).matches("[A-Za-z0-9][A-Za-z0-9._-]{0,119}");
+    }
+
+    @Test void retentionRunsOnTheServerAndADeletedEnvironmentIsNeverReused() { // review finding 1
+        turn().call("run_command", "{\"command\":\"echo a\"}");
+        turn(1, 2).call("run_command", "{\"command\":\"echo b\"}");
+        String old = jdbc.queryForObject("select env_id from terminal_environment where conversation_id=1", String.class);
+        jdbc.update("update terminal_environment set last_used_at=? where conversation_id=1",
+                java.sql.Timestamp.from(Instant.now().minus(java.time.Duration.ofDays(8))));
+        new TerminalMaintenance(client, environments, Instant::now, 7).reconcile();
+        assertThat(jdbc.queryForObject("select state from terminal_environment where env_id=?", String.class, old)).isEqualTo("DELETING");
+        assertThat(jdbc.queryForObject("select count(*) from terminal_deletion_job where env_id=? and kind='ENVIRONMENT'", Integer.class, old)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select state from terminal_environment where conversation_id=2", String.class)).isEqualTo("ACTIVE");
+        // The next call gets a fresh ID.
+        requests.clear();
+        assertThat(turn().call("run_command", "{\"command\":\"echo c\"}").invoked()).isTrue();
+        String fresh = environments.active(1L).orElseThrow().envId();
+        assertThat(fresh).isNotEqualTo(old);
+        assertThat(ops("run").getFirst().path("env").asString()).isEqualTo(fresh);
+
+        // The service reports an ACTIVE row as deleted (its own retention): retired with a job, a new ID runs.
+        String reported = fresh;
+        answer = r -> switch (r.path("op").asString()) {
+            case "ensure" -> {
+                if (r.path("env").asString().equals(reported)) throw new RuntimeException(new TerminalClient.TerminalException("deleted"));
+                yield ok("{\"started\":true,\"missing\":[]}");
+            }
+            default -> ok("{\"processId\":\"00112233aabbccdd\",\"status\":\"finished\",\"exitCode\":0,\"output\":\"\"}");
+        };
+        requests.clear();
+        assertThat(turn().call("run_command", "{\"command\":\"echo d\"}").invoked()).isTrue();
+        assertThat(jdbc.queryForObject("select state from terminal_environment where env_id=?", String.class, reported)).isEqualTo("DELETING");
+        String third = environments.active(1L).orElseThrow().envId();
+        assertThat(third).isNotIn(old, reported);
+        assertThat(ops("run")).extracting(r -> r.path("env").asString()).containsExactly(third);
     }
 
     @Test void terminalExportsMayBeLargerThanOtherToolArtifacts() {
