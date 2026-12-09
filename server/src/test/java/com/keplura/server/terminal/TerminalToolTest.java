@@ -421,7 +421,7 @@ class TerminalToolTest {
         assertThat(preview.length()).isLessThanOrEqualTo(2_200);
 
         // Owner download: plain text attachment with the fixed headers; everyone else 404.
-        var controller = new com.keplura.server.tool.ToolPayloadController(new com.keplura.server.tool.ToolCallStore(jdbc));
+        var controller = new com.keplura.server.tool.ToolPayloadController(new com.keplura.server.tool.ToolCallStore(jdbc), service);
         var download = controller.content(1, 1, view.id(), request(1));
         assertThat(download.getStatusCode().value()).isEqualTo(200);
         assertThat(new String(download.getBody(), StandardCharsets.UTF_8)).isEqualTo(content);
@@ -470,6 +470,34 @@ class TerminalToolTest {
         assertThat(ops("write")).hasSize(8);
         assertThat(jdbc.queryForObject("select count(*) from tool_call_payload where prompt_message_id=?", Integer.class, prompt - 1))
                 .isEqualTo(ToolExecutionService.MAX_PAYLOADS_PER_QUESTION);
+    }
+
+    @Test void cardsNeverStoreWriteContentAndTheTranscriptStaysSmall() {
+        answer = r -> r.path("op").asString().equals("write") ? ok("{\"path\":\"/home/user/a\",\"bytes\":1}") : ok("{\"started\":false,\"missing\":[]}");
+        // Invalid structure (content is an object with a marker): blocked, the card keeps only the projection.
+        var invalid = turn().call("write_file", "{\"path\":\"a\",\"content\":{\"geheim\":\"MARKE-123\"},\"extra\":\"MARKE-456\"}");
+        assertThat(invalid.invoked()).isFalse();
+        String blocked = jdbc.queryForObject("select arguments_json from tool_call where function_name='write_file'", String.class);
+        if (blocked != null) assertThat(blocked).doesNotContain("MARKE");
+        assertThat(jdbc.queryForObject("select count(*) from tool_call_payload", Integer.class)).isZero();
+        // The projection itself never carries content or unknown fields, whatever the structure.
+        var adapter = new TerminalToolAdapter(jdbc, client, environments);
+        var write = turn().offered().get("write_file");
+        String projected = adapter.storedProjection(write, M.readTree("{\"path\":\"a\",\"content\":{\"geheim\":\"MARKE-123\"},\"extra\":\"MARKE-456\"}")).toString();
+        assertThat(projected).doesNotContain("MARKE").contains("\"content_type\":\"object\"").contains("content_sha256");
+        jdbc.update("delete from tool_call");
+        // 16 maximal write_file cards (two questions) keep the transcript under a fixed size.
+        String content = "q".repeat(TerminalToolAdapter.MAX_CONTENT);
+        for (int q = 0; q < 2; q++) {
+            var turn = turn();
+            for (int i = 0; i < 8; i++) {
+                assertThat(turn.call("write_file", M.createObjectNode().put("path", "f" + q + i).put("content", content).toString()).invoked()).isTrue();
+            }
+        }
+        var cards = service.cards(1L, 1L, 1L);
+        assertThat(cards).hasSize(16);
+        long size = cards.stream().mapToLong(c -> M.writeValueAsString(c).length()).sum();
+        assertThat(size).isLessThan(16 * 6_000);
     }
 
     @Test void terminalExportsMayBeLargerThanOtherToolArtifacts() {

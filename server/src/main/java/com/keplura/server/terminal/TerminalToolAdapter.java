@@ -175,16 +175,23 @@ public class TerminalToolAdapter implements ToolAdapter {
 
     @Override public boolean usesPayload() { return true; }
 
-    /** write_file stores only path, length and SHA-256 of the content on the card; the content goes to the payload. */
+    /**
+     * write_file stores only path, length and SHA-256 of the content on the card; the content goes to the payload.
+     * This holds for every structure the model sends (also invalid ones): no other field reaches the card.
+     */
     @Override public JsonNode storedProjection(ToolDefinition tool, JsonNode args) {
-        if (!WRITE.equals(tool.functionName()) || args == null || !args.isObject()) return null;
-        var content = args.get("content");
-        if (content == null || !content.isString()) return null;
-        String text = content.asString();
+        if (!WRITE.equals(tool.functionName())) return null;
         var projection = M.createObjectNode();
-        if (args.has("path")) projection.set("path", args.get("path"));
-        projection.put("content_chars", text.length());
-        projection.put("content_sha256", ToolCallStore.sha256(text));
+        JsonNode path = args == null ? null : args.get("path");
+        if (path != null && path.isString() && path.asString().length() <= MAX_PATH) projection.put("path", path.asString());
+        else if (path != null) projection.put("path_invalid", true);
+        JsonNode content = args == null ? null : args.get("content");
+        if (content != null) {
+            String text = content.isString() ? content.asString() : content.toString();
+            if (!content.isString()) projection.put("content_type", content.getNodeType().name().toLowerCase(Locale.ROOT));
+            projection.put("content_chars", text.length());
+            projection.put("content_sha256", ToolCallStore.sha256(text));
+        }
         return projection;
     }
 

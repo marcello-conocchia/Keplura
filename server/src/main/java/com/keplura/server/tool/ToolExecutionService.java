@@ -651,7 +651,9 @@ public class ToolExecutionService {
     }
 
     private boolean duplicateAction(ToolContext ctx, long promptId, ToolDefinition tool, JsonNode args) {
-        JsonNode comparison = comparableArguments(args);
+        ToolAdapter adapter = adapters.get(tool.adapter());
+        JsonNode projection = adapter == null ? null : adapter.storedProjection(tool, args);
+        JsonNode comparison = comparableArguments(projection != null ? projection : args);
         for (var row : cards.forQuestion(ctx, promptId)) {
             if (row.status()!=ToolCallStore.Status.BLOCKED && row.adapter().equals(tool.adapter())
                     && row.toolId().equals(tool.id()) && row.argumentsJson()!=null
@@ -1110,11 +1112,12 @@ public class ToolExecutionService {
     private JsonNode fullArguments(ToolCallStore.Row row, JsonNode stored) {
         ToolAdapter adapter = adapters.get(row.adapter());
         if (adapter == null || !adapter.usesPayload() || stored == null) return stored;
-        var full = cards.payload(row.id()).orElse(null);
-        if (full == null) return stored; // a projection alone fails the schema check (content missing)
-        JsonNode args = mapper.readTree(full);
         var definition = new ToolDefinition(row.toolId(), row.adapter(), row.functionName(), row.toolName(), row.sourceId(),
                 row.sourceName(), null, null, row.risk(), true, null);
+        if (adapter.storedProjection(definition, stored) == null) return stored; // a tool without projection
+        var full = cards.payload(row.id()).orElse(null);
+        if (full == null) return null; // never executed from the projection
+        JsonNode args = mapper.readTree(full);
         JsonNode projection = adapter.storedProjection(definition, args);
         if (projection == null || !mapper.writeValueAsString(projection).equals(row.argumentsJson())) return null;
         return args;
@@ -1137,6 +1140,21 @@ public class ToolExecutionService {
 
     private ToolCallView view(ToolCallStore.Row r, Instant now) {
         return ReferenceReadScope.run(() -> readView(r,now));
+    }
+
+    /**
+     * TU-07e2: whether the full payload of this card may be shown: the same owner, org, chat and reference checks as
+     * the card view ({@code sourceUnavailable} = false).
+     */
+    public boolean payloadReadable(long userId, long orgId, long conversationId, String publicId) {
+        var row = cards.findOwned(publicId, userId, orgId, conversationId).orElse(null);
+        if (row == null) return false;
+        try {
+            ToolContext context = readContext(row.userId(), row.orgId(), row.conversationId());
+            return context != null && referenceAccess(context, row.promptMessageId()) == ReferenceAccess.READABLE;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     private ToolCallView readView(ToolCallStore.Row r,Instant now) {

@@ -18,15 +18,19 @@ import java.nio.charset.StandardCharsets;
 /**
  * TU-07e2: the full file content of a card whose card shows only path, length, hash and a preview (write_file).
  * Behind Session + CSRF ({@code /api/v1/orgs/**}); only the chat's owner in that organization and chat gets it,
- * everyone else 404. Always plain text as an attachment, never sniffed, sandboxed and not cached.
+ * everyone else 404, and only while the card itself is readable (not {@code sourceUnavailable}). Always plain text as an attachment, never sniffed, sandboxed and not cached.
  */
 @RestController
 public class ToolPayloadController {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private final ToolCallStore cards;
+    private final ToolExecutionService tools;
 
-    public ToolPayloadController(ToolCallStore cards) { this.cards = cards; }
+    public ToolPayloadController(ToolCallStore cards, ToolExecutionService tools) {
+        this.cards = cards;
+        this.tools = tools;
+    }
 
     @GetMapping("/api/v1/orgs/{orgId}/chat/conversations/{conversationId}/tool-calls/{callId}/content")
     public ResponseEntity<byte[]> content(@PathVariable("orgId") long orgId, @PathVariable("conversationId") long conversationId,
@@ -34,6 +38,9 @@ public class ToolPayloadController {
         var session = request.getSession(false);
         Object principal = session == null ? null : session.getAttribute(AuthService.SESSION_PRINCIPAL_ATTR);
         if (!(principal instanceof AuthPrincipal p)) return ResponseEntity.status(401).build();
+        if (callId == null || callId.length() != 36 || !tools.payloadReadable(p.userId(), orgId, conversationId, callId)) {
+            return ResponseEntity.notFound().build();
+        }
         var payload = cards.ownedPayload(callId, p.userId(), orgId, conversationId);
         if (payload.isEmpty()) return ResponseEntity.notFound().build();
         JsonNode args;
