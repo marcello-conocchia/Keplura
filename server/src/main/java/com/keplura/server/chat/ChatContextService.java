@@ -108,15 +108,24 @@ public class ChatContextService {
         if (count != null && count >= MAX_ATTACHMENTS) {
             throw new ChatException(HttpStatus.BAD_REQUEST, "at most " + MAX_ATTACHMENTS + " attachments per chat");
         }
-        String extracted = extract(name, in);
+        byte[] bytes;
+        try {
+            bytes = in.readNBytes((int) MAX_UPLOAD_BYTES + 1);
+        } catch (IOException e) {
+            throw new ChatException(HttpStatus.BAD_REQUEST, "file could not be read");
+        }
+        if (bytes.length > MAX_UPLOAD_BYTES) throw new ChatException(HttpStatus.PAYLOAD_TOO_LARGE, "file is too large (max 10 MB)");
+        String extracted = extract(name, new java.io.ByteArrayInputStream(bytes));
+        // TU-07e2: keep the original only while the organization's terminal is on.
+        byte[] original = terminalEnabled(orgId) ? bytes : null;
         boolean truncated = extracted.length() > MAX_ATTACHMENT_CHARS;
         String text = truncated ? extracted.substring(0, MAX_ATTACHMENT_CHARS) : extracted;
         Instant now = Instant.now();
         var keys = new org.springframework.jdbc.support.GeneratedKeyHolder();
         jdbc.update(connection -> {
             var statement = connection.prepareStatement("""
-                insert into chat_attachment (conversation_id, filename, text_content, char_count, truncated, created_by, created_at)
-                values (?, ?, ?, ?, ?, ?, ?)""", new String[]{"id"});
+                insert into chat_attachment (conversation_id, filename, text_content, char_count, truncated, created_by, created_at, original_data)
+                values (?, ?, ?, ?, ?, ?, ?, ?)""", new String[]{"id"});
             statement.setLong(1, c.getId());
             statement.setString(2, name);
             statement.setString(3, text);
@@ -124,10 +133,15 @@ public class ChatContextService {
             statement.setBoolean(5, truncated);
             statement.setLong(6, userId);
             statement.setTimestamp(7, Timestamp.from(now));
+            statement.setBytes(8, original);
             return statement;
         }, keys);
         Long id = java.util.Objects.requireNonNull(keys.getKey(), "attachment id missing").longValue();
         return new AttachmentView(id, name, text.length(), truncated, now);
+    }
+
+    private boolean terminalEnabled(Long orgId) {
+        return !jdbc.queryForList("select 1 from org_tool_setting where org_id = ? and terminal_enabled = true", Integer.class, orgId).isEmpty();
     }
 
     /**

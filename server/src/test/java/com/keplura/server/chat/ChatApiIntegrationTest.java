@@ -1238,6 +1238,27 @@ class ChatApiIntegrationTest {
         assertThat(String.join("", toolBodies)).doesNotContain("execute_code");
     }
 
+    @Test void attachmentOriginalsAreStoredOnlyWhileTheTerminalIsOn() { // TU-07e2 attachments
+        var a = codeChain();
+        String path = transcriptPath(a[1], a[3]);
+        byte[] text = "Zeile eins\nZeile zwei\n".getBytes(StandardCharsets.UTF_8);
+        java.util.function.Function<String, Integer> upload = name -> {
+            MultiValueMap<String, Object> parts = new LinkedMultiValueMap<>();
+            parts.add("file", new NamedByteArrayResource(text, name));
+            return rest.exchange(RequestEntity.post(URI.create(path + "/attachments"))
+                    .header(HttpHeaders.COOKIE, a[0])
+                    .header(com.keplura.server.auth.CsrfService.HEADER_NAME, com.keplura.server.auth.CsrfTestSupport.csrfValue(a[0]))
+                    .contentType(MediaType.MULTIPART_FORM_DATA).body(parts), String.class).getStatusCode().value();
+        };
+        jdbc.update("update org_tool_setting set terminal_enabled=false where org_id=?", Long.valueOf(a[1]));
+        assertThat(upload.apply("ohne.txt")).isEqualTo(201);
+        jdbc.update("update org_tool_setting set terminal_enabled=true where org_id=?", Long.valueOf(a[1]));
+        assertThat(upload.apply("mit.txt")).isEqualTo(201);
+        assertThat(jdbc.queryForObject("select original_data from chat_attachment where filename='ohne.txt'", byte[].class)).isNull();
+        assertThat(jdbc.queryForObject("select original_data from chat_attachment where filename='mit.txt'", byte[].class)).isEqualTo(text);
+        assertThat(jdbc.queryForObject("select text_content from chat_attachment where filename='mit.txt'", String.class)).isEqualTo("Zeile eins\nZeile zwei");
+    }
+
     @Test void attachmentTextIsServedOnlyForTheOwnChat() { // P11
         var a = codeChain();
         var b = codeChain();

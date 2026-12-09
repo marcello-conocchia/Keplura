@@ -52,6 +52,7 @@ class TerminalToolTest {
     private TerminalClient client;
     private TerminalEnvironments environments;
     private final List<JsonNode> requests = new CopyOnWriteArrayList<>();
+    private final java.util.Map<String, byte[]> uploads = new java.util.concurrent.ConcurrentHashMap<>();
     /** Answers per operation; default: ensure ok, run finished. */
     private Function<JsonNode, TerminalClient.Reply> answer;
     private long prompt = 1;
@@ -81,6 +82,7 @@ class TerminalToolTest {
         client = new TerminalClient(true, key, (body, data, timeout) -> {
             JsonNode request = M.readTree(new String(body, StandardCharsets.UTF_8));
             requests.add(request);
+            if (data != null) uploads.put(request.path("name").asString(), data);
             return answer.apply(request);
         }, System::currentTimeMillis);
         environments = new TerminalEnvironments(jdbc, new DataSourceTransactionManager(ds));
@@ -498,6 +500,40 @@ class TerminalToolTest {
         assertThat(cards).hasSize(16);
         long size = cards.stream().mapToLong(c -> M.writeValueAsString(c).length()).sum();
         assertThat(size).isLessThan(16 * 6_000);
+    }
+
+    @Test void attachmentsOfTheOwnChatReachUploadsAsOriginalsOrLabeledExtracts() { // T3, attachments
+        byte[] binary = new byte[256];
+        for (int i = 0; i < binary.length; i++) binary[i] = (byte) i;
+        String insert = "insert into chat_attachment(conversation_id,filename,text_content,char_count,truncated,created_by,created_at,original_data) values(?,?,?,?,false,?,current_timestamp,?)";
+        jdbc.update(insert, 1L, "Daten (1).bin.pdf", "pdf text", 8, 1L, binary);
+        jdbc.update(insert, 1L, "alt.docx", "ALTER AUSZUG", 12, 1L, null);
+        jdbc.update(insert, 2L, "anderer-chat.txt", "FREMD", 5, 1L, null);
+        jdbc.update(insert, 3L, "kollege.txt", "KOLLEGE", 7, 2L, null);
+        long own = jdbc.queryForObject("select id from chat_attachment where filename='Daten (1).bin.pdf'", Long.class);
+        long legacy = jdbc.queryForObject("select id from chat_attachment where filename='alt.docx'", Long.class);
+        long foreign = jdbc.queryForObject("select id from chat_attachment where filename='kollege.txt'", Long.class);
+        // The service reports every listed id (and a foreign one) as missing.
+        answer = r -> switch (r.path("op").asString()) {
+            case "ensure" -> {
+                var reply = M.createObjectNode().put("started", true);
+                var missing = reply.putArray("missing");
+                r.path("attachments").forEach(missing::add);
+                missing.add(foreign);
+                yield new TerminalClient.Reply(reply, null);
+            }
+            default -> ok("{\"processId\":\"00112233aabbccdd\",\"status\":\"finished\",\"exitCode\":0,\"output\":\"\"}");
+        };
+        assertThat(turn().call("run_command", "{\"command\":\"ls uploads\"}").invoked()).isTrue();
+        assertThat(ops("ensure").getFirst().path("attachments")).extracting(JsonNode::asLong).containsExactly(own, legacy);
+        assertThat(ops("upload")).extracting(r -> r.path("attachmentId").asLong()).containsExactly(own, legacy);
+        assertThat(uploads.get("Daten__1_.bin.pdf")).isEqualTo(binary); // byte-identical original
+        String extract = new String(uploads.get("alt.docx.auszug.txt"), StandardCharsets.UTF_8);
+        assertThat(extract).startsWith("[Textauszug aus „alt.docx“").contains("ALTER AUSZUG");
+        assertThat(uploads.keySet()).noneMatch(n -> n.contains("kollege") || n.contains("anderer"));
+        assertThat(TerminalToolAdapter.uploadName("..../" + "x".repeat(300), true)).hasSizeLessThanOrEqualTo(120)
+                .matches("[A-Za-z0-9][A-Za-z0-9._-]{0,119}");
+        assertThat(TerminalToolAdapter.uploadName("äöü", false)).matches("[A-Za-z0-9][A-Za-z0-9._-]{0,119}");
     }
 
     @Test void terminalExportsMayBeLargerThanOtherToolArtifacts() {

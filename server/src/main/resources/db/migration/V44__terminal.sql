@@ -54,3 +54,7 @@ CREATE TABLE tool_call_payload (
     CONSTRAINT fk_tool_call_payload_call FOREIGN KEY (tool_call_id) REFERENCES tool_call (id) ON DELETE CASCADE
 );
 CREATE INDEX tool_call_payload_question_idx ON tool_call_payload (conversation_id, prompt_message_id);
+
+-- TU-07e2: original file of a new attachment while the organization's terminal is on (within the existing
+-- upload limit of 10 MB). It belongs to the attachment row and is deleted with it (chat, space, org deletion).
+ALTER TABLE chat_attachment ADD COLUMN original_data bytea;

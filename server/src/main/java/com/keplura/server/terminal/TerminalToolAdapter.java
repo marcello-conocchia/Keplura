@@ -283,16 +283,67 @@ public class TerminalToolAdapter implements ToolAdapter {
                 .put("person", env.userId());
     }
 
-    /** Starts the container when needed; the attachment list makes the service drop copies that are no longer allowed. */
+    /**
+     * Starts the container when needed. The attachment list makes the service drop copies that are no longer allowed;
+     * the attachments it reports as missing are uploaded (also ones added to the chat later).
+     */
     void ensure(TerminalEnvironments.Environment env) throws TerminalClient.TerminalException {
         var request = envRequest("ensure", env);
         var list = request.putArray("attachments");
         for (long id : attachments(env)) list.add(id);
-        client.call(request, null, Duration.ofSeconds(90));
+        var reply = client.call(request, null, Duration.ofSeconds(90));
+        for (JsonNode missing : reply.json().path("missing")) {
+            if (missing.isIntegralNumber()) upload(env, missing.asLong());
+        }
     }
 
-    /** IDs of the chat's attachments that may appear in uploads (TU-07e2 step "attachments"). */
-    List<Long> attachments(TerminalEnvironments.Environment env) { return List.of(); }
+    /**
+     * IDs of the attachments of exactly the environment's chat, created by its owner, while the owner is still a
+     * member of the chat's organization. Knowledge data never reaches the environment.
+     */
+    List<Long> attachments(TerminalEnvironments.Environment env) {
+        return jdbc.queryForList("""
+                select a.id from chat_attachment a join chat_conversation c on c.id=a.conversation_id
+                where a.conversation_id=? and c.created_by=? and c.org_id=?
+                and exists(select 1 from membership m where m.org_id=c.org_id and m.user_id=c.created_by)
+                order by a.id""", Long.class, env.conversationId(), env.userId(), env.orgId());
+    }
+
+    /**
+     * Uploads one attachment: its original when stored, else the extracted text as a labeled text file. Only an id
+     * of {@link #attachments} is uploaded, never one the service names on its own. Failures leave the file out.
+     */
+    void upload(TerminalEnvironments.Environment env, long attachmentId) throws TerminalClient.TerminalException {
+        if (!attachments(env).contains(attachmentId)) return;
+        var rows = jdbc.query("select filename, original_data, text_content from chat_attachment where id=? and conversation_id=?",
+                (rs, n) -> new Object[]{rs.getString(1), rs.getBytes(2), rs.getString(3)}, attachmentId, env.conversationId());
+        if (rows.isEmpty()) return;
+        String filename = (String) rows.getFirst()[0];
+        byte[] data = (byte[]) rows.getFirst()[1];
+        String name = uploadName(filename, data == null);
+        if (data == null) {
+            String text = (String) rows.getFirst()[2];
+            data = ("[Textauszug aus „" + clean(filename, 200) + "“; die Originaldatei ist nicht gespeichert.]\n\n"
+                    + (text == null ? "" : text)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        }
+        try {
+            client.call(envRequest("upload", env).put("attachmentId", attachmentId).put("name", name).put("size", data.length),
+                    data, Duration.ofSeconds(60));
+        } catch (TerminalClient.TerminalException e) {
+            if (!"deleted".equals(e.code())) log.info("terminal attachment upload refused ({})", e.code());
+            if ("unavailable".equals(e.code())) throw e;
+        }
+    }
+
+    /** A name the service accepts ({@code [A-Za-z0-9][A-Za-z0-9._-]{0,119}}); extracts end in {@code .auszug.txt}. */
+    static String uploadName(String filename, boolean extract) {
+        String base = filename == null ? "" : filename.replaceAll("[^A-Za-z0-9._-]", "_").replaceAll("^[^A-Za-z0-9]+", "");
+        String suffix = extract ? ".auszug.txt" : "";
+        int room = 120 - suffix.length();
+        if (base.length() > room) base = base.substring(base.length() - room).replaceAll("^[^A-Za-z0-9]+", "");
+        if (base.isEmpty()) base = "anhang";
+        return base + suffix;
+    }
 
     private static int wait(JsonNode args, int budget) {
         int requested = args.path("wait_seconds").asInt(0);
