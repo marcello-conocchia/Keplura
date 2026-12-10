@@ -262,7 +262,12 @@ public class TerminalToolAdapter implements ToolAdapter {
                 case EXPORT -> export(env, args);
                 default -> throw new ToolNotStartedException(UNAVAILABLE);
             };
-            environments.touch(env.envId(), clock.get());
+            try {
+                environments.touch(env.envId(), clock.get());
+            } catch (RuntimeException e) {
+                if (result.afterStore() != null) result.afterStore().run();
+                throw e;
+            }
             return result;
         } catch (TerminalClient.TerminalException e) {
             String code = e.code();
@@ -423,7 +428,8 @@ public class TerminalToolAdapter implements ToolAdapter {
 
     /**
      * TU-07e2: global budget of export bytes the server processes at the same time (64 MiB). Each file reserves the
-     * largest possible size before its transfer; the reservation lasts until the call's result is built.
+     * largest possible size before its transfer; the reservation lasts until the artifacts are stored (review
+     * finding 5), released by the result's {@code afterStore}, or at once if the call fails before that.
      */
     static final java.util.concurrent.Semaphore EXPORT_BUDGET = new java.util.concurrent.Semaphore(64 * 1024 * 1024);
     static final String EXPORT_BUSY = "Gerade laufen zu viele Exporte gleichzeitig. Die Datei wurde nicht übertragen; bitte später erneut versuchen.";
@@ -433,6 +439,7 @@ public class TerminalToolAdapter implements ToolAdapter {
         StringBuilder text = new StringBuilder("Dateien für die Person:");
         int index = 0;
         int reserved = 0;
+        boolean handedOver = false;
         try {
             for (JsonNode path : args.path("paths")) {
                 if (++index > MAX_EXPORTS) break;
@@ -443,10 +450,19 @@ public class TerminalToolAdapter implements ToolAdapter {
                 reserved += (int) MAX_EXPORT_BYTES;
                 exportOne(env, path, artifacts, text);
             }
+            var result = new Result(text.toString(), artifacts, releaser(reserved));
+            handedOver = true;
+            return result;
         } finally {
-            if (reserved > 0) EXPORT_BUDGET.release(reserved);
+            if (!handedOver && reserved > 0) EXPORT_BUDGET.release(reserved);
         }
-        return new Result(text.toString(), artifacts);
+    }
+
+    /** Releases the reservation once, however often it is called. */
+    static Runnable releaser(int reserved) {
+        if (reserved <= 0) return null;
+        var once = new java.util.concurrent.atomic.AtomicBoolean();
+        return () -> { if (once.compareAndSet(false, true)) EXPORT_BUDGET.release(reserved); };
     }
 
     private void exportOne(TerminalEnvironments.Environment env, JsonNode path, List<Artifact> artifacts, StringBuilder text) {

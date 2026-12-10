@@ -852,13 +852,17 @@ public class ToolExecutionService {
             text = Objects.requireNonNullElse(result == null ? null : result.text(), "");
             // TU-06d: files and images are verified and stored on the card; the model only reads placeholders.
             String notes = "";
-            if (result != null && result.artifacts() != null && !result.artifacts().isEmpty() && !adapter.referencesOnly()) {
-                try {
-                    notes = artifacts.store(row, result.artifacts(), t.internal(), adapter.maxArtifactBytes(), adapter.maxArtifactBytesPerQuestion());
-                } catch (RuntimeException e) {
-                    log.warn("tool artifacts not stored ({})", e.getClass().getSimpleName());
-                    notes = "\n[Dateien aus dem Ergebnis konnten nicht gespeichert werden und wurden verworfen.]";
+            try {
+                if (result != null && result.artifacts() != null && !result.artifacts().isEmpty() && !adapter.referencesOnly()) {
+                    try {
+                        notes = artifacts.store(row, result.artifacts(), t.internal(), adapter.maxArtifactBytes(), adapter.maxArtifactBytesPerQuestion());
+                    } catch (RuntimeException e) {
+                        log.warn("tool artifacts not stored ({})", e.getClass().getSimpleName());
+                        notes = "\n[Dateien aus dem Ergebnis konnten nicht gespeichert werden und wurden verworfen.]";
+                    }
                 }
+            } finally {
+                if (result != null && result.afterStore() != null) result.afterStore().run();
             }
             int room = Math.max(0, Math.min(adapter.maxResultChars(), ToolCallStore.MAX_RESULT_CHARS) - notes.length() - 16); // "[gekürzt]" must not cut the notes
             if (text.length() > room) text = adapter.bound(text, room);

@@ -52,9 +52,13 @@ public interface ToolAdapter {
         @Override public String toString() { return "Artifact[" + declaredType + ", " + (data == null ? 0 : data.length) + " bytes]"; }
     }
 
-    /** Text for the model plus artifacts for the card (TU-06d). */
-    record Result(String text, List<Artifact> artifacts) {
-        public Result(String text) { this(text, List.of()); }
+    /**
+     * Text for the model plus artifacts for the card (TU-06d). {@code afterStore} (TU-07e2) runs exactly once after
+     * the artifacts were stored or dropped, e.g. to release a memory reservation held for their bytes.
+     */
+    record Result(String text, List<Artifact> artifacts, Runnable afterStore) {
+        public Result(String text) { this(text, List.of(), null); }
+        public Result(String text, List<Artifact> artifacts) { this(text, artifacts, null); }
     }
 
     /**

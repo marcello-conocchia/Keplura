@@ -603,6 +603,16 @@ class TerminalToolTest {
         } finally {
             TerminalToolAdapter.EXPORT_BUDGET.release(64 * 1024 * 1024);
         }
+        // The reservation lasts until the artifacts are stored, and is released exactly once (review finding 5).
+        int free = TerminalToolAdapter.EXPORT_BUDGET.availablePermits();
+        var adapter = new TerminalToolAdapter(jdbc, client, environments);
+        var result = adapter.invokeForCard(service.resolveContext(1L, 1L, 1L), turn().offered().get("export_file"),
+                M.readTree("{\"paths\":[\"gross.txt\"]}"), row);
+        assertThat(result.artifacts()).hasSize(1);
+        assertThat(TerminalToolAdapter.EXPORT_BUDGET.availablePermits()).isEqualTo(free - (int) TerminalToolAdapter.MAX_EXPORT_BYTES);
+        result.afterStore().run();
+        result.afterStore().run();
+        assertThat(TerminalToolAdapter.EXPORT_BUDGET.availablePermits()).isEqualTo(free);
     }
 
     @Test void headTailKeepsBothEnds() {
