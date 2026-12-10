@@ -510,9 +510,16 @@ Einrichtung auf dem Terminal-Host (Ubuntu 24.04, auch WSL2 mit systemd und cgrou
    anlegen und dabei `imageId` eintragen. Einen Schlüssel mit mindestens 32 Zeichen erzeugen
    und unter `/etc/keplura-terminal/terminal.key` ablegen, Rechte `0640`, lesbar nur für
    Dienstkonto und Keplura.
+   Die Verzeichnisse unter `/run` liegen in tmpfs und fehlen nach einem Neustart. Deshalb per
+   `/etc/tmpfiles.d/keplura-terminal.conf` anlegen (Gruppe `keplura` = Konto des Keplura-Servers):
+   ```
+   d /run/keplura-terminal       0750 keplura-term keplura      -
+   d /run/keplura-terminal-relay 0700 keplura-term keplura-term -
+   ```
 5. Dienst starten: `java -jar keplura-server.jar --terminal-service`, Beispielunit
    `deploy/terminal/terminal.service`. Der Dienst prüft beim Start rootless, cgroup v2, die
-   Image-ID, jede Slot-Quote und die Deckung des Pools. Fehlt eines davon, startet er nicht.
+   Image-ID (mit Paketquellen auch das Weiterleiter-Image), jede Slot-Quote und die Deckung des
+   Pools. Fehlt eines davon, startet er nicht.
 
 **Container-Abnahme** (T1–T4, T7–T9, T11, T16, Positivläufe): als Dienstkonto. Die Slots
 müssen leer sein, und kein Terminal-Dienst darf auf ihnen laufen.
@@ -535,7 +542,8 @@ Standardgrenzen je Umgebung: 1 CPU, 2 GiB RAM ohne Swap, 64 Prozesse, 256 MiB `/
 - Uploads und Exporte teilen im Dienst ein festes Übertragungsbudget von 64 MiB. Ist es
   belegt, lehnt der Dienst weitere Übertragungen mit „busy“ ab, statt Speicher nachzufordern.
 - Nach dem Ausschalten für eine Org startet keine Nachricht mehr einen Container, die vor dem
-  Ausschalten ausgestellt wurde.
+  Ausschalten ausgestellt wurde. Ein Start, der beim Ausschalten gerade läuft, wird danach
+  sofort wieder gestoppt. Der Server prüft den Schalter vor jeder Nachricht an den Dienst erneut.
 
 **Paketquellen (optional, T5).** Standard ist kein Netz. Für `pip install --user` o. Ä. trägt das
 Deployment in `terminal.json` exakte Paketquellen und den Weiterleiter ein, mit denselben Regeln
