@@ -138,6 +138,9 @@ final class TerminalRuntime {
         // T16: the declared image ID must be present locally; it is never pulled and never resolved by tag.
         String id = ok(List.of("image", "inspect", "--format", "{{.Id}}", config.imageId()), 1024).text().strip();
         if (!config.imageId().equals(id)) throw new IOException("declared image unavailable");
+        // T5: the forwarder image must be preinstalled too (pinned digest, never pulled).
+        if (config.networked() && control.podman(List.of("image", "inspect", "--format", "{{.Id}}", config.relay().image()),
+                new byte[0], 1024, CONTROL_TIMEOUT).exit() != 0) throw new IOException("declared relay image unavailable");
     }
 
     /** Proves a slot: plain directories, uploads owned by the service, home owned by the container user, quota in effect. */

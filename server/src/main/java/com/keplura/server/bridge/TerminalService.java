@@ -317,9 +317,13 @@ final class TerminalService implements AutoCloseable {
     private final Map<Long, Long> orgStops = new java.util.concurrent.ConcurrentHashMap<>();
 
     private EnvRequest afterStop(EnvRequest r, JsonNode request) throws Refused {
-        Long stoppedAt = orgStops.get(r.org());
-        if (stoppedAt != null && request.path("issuedAt").asLong() < stoppedAt) throw new Refused("stale");
+        if (stoppedSince(r.org(), request)) throw new Refused("stale");
         return r;
+    }
+
+    private boolean stoppedSince(long org, JsonNode request) {
+        Long stoppedAt = orgStops.get(org);
+        return stoppedAt != null && request.path("issuedAt").asLong() < stoppedAt;
     }
 
     private static String env(JsonNode request) throws Refused {
@@ -392,6 +396,12 @@ final class TerminalService implements AutoCloseable {
                     startContainer(r.env(), config.slot(index));
                     running.put(r.env(), new Running(r.env(), TerminalRuntime.name(config.instance(), r.env()), index, r.org(), r.person(), now));
                 }
+                // stopOrg records its cutoff before it reads `running`: if it ran during this start and missed the
+                // container, the cutoff is visible here (review finding: start racing a switch-off).
+                if (stoppedSince(r.org(), request)) {
+                    stop(r.env());
+                    throw new Refused("stale");
+                }
                 started = true;
             } else {
                 current.lastUsed = now;
@@ -415,6 +425,7 @@ final class TerminalService implements AutoCloseable {
             return;
         }
         closeRelay(env); // a socket left by a failed earlier start
+        WorkerService.deleteTree(relayRoot.resolve(env)); // a directory whose removal failed earlier (env is 32 hex)
         var session = WorkerService.openRelay(relayRoot, env, "terminal", config.egress(), relay);
         relays.put(env, session);
         try {

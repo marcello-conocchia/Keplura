@@ -127,8 +127,25 @@ class TerminalPackageSourceAcceptanceTest {
                             + "except Exception:\n"
                             + "    print('WRONG_SNI_BLOCKED')\n"
                             + "PY",
+                    "python3 - <<'PY'\n"
+                            + "import socket, ssl\n"
+                            + "s = socket.create_connection(('127.0.0.1', 3128), timeout=10)\n"
+                            + "s.sendall(b'CONNECT pypi.org:443 HTTP/1.1\\r\\nHost: pypi.org:443\\r\\n\\r\\n')\n"
+                            + "s.recv(4096)\n"
+                            + "c = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE\n"
+                            + "try:\n"
+                            + "    c.wrap_socket(s)\n"
+                            + "    print('NO_SNI_OK')\n"
+                            + "except Exception:\n"
+                            + "    print('NO_SNI_BLOCKED')\n"
+                            + "PY",
+                    "test -e /relay && echo RELAY_VISIBLE || echo RELAY_HIDDEN",
+                    "echo SOCKETS=$(find / -xdev -type s -name 'relay.sock' 2>/dev/null | wc -l)",
                     "python3 -c 'import socket; socket.getaddrinfo(\"pypi.org\", 443)' >/dev/null 2>&1 && echo DNS_OK || echo DNS_BLOCKED"));
-            assertThat(probes).contains("DIRECT_BLOCKED", "OTHER_BLOCKED", "LITERAL_BLOCKED", "PLAIN_BLOCKED", "WRONG_SNI_BLOCKED", "DNS_BLOCKED");
+            assertThat(probes).contains("DIRECT_BLOCKED", "OTHER_BLOCKED", "LITERAL_BLOCKED", "PLAIN_BLOCKED", "WRONG_SNI_BLOCKED",
+                    "NO_SNI_BLOCKED", "RELAY_HIDDEN", "SOCKETS=0", "DNS_BLOCKED");
+            // Internal/mixed resolution, limits and the per-session binding are proven by EgressRelayTest (relay unchanged);
+            // the terminal container never sees a relay socket, so it can only reach its own forwarder on loopback.
             // The relay log names only allowlisted targets, never payloads or the rejected names.
             assertThat(String.join("\n", log)).contains("target=pypi.org:443").doesNotContain("example.com", "Simple index", "tomli");
         } finally {

@@ -254,6 +254,17 @@ class TerminalToolTest {
         assertThat(sendCard.mayContainInternal()).isTrue();
     }
 
+    @Test void aSwitchOffWhileTheCallRunsStopsItsNextMessage() { // T15, review finding
+        answer = r -> {
+            if (r.path("op").asString().equals("ensure")) jdbc.update("update org_tool_setting set terminal_enabled=false where org_id=1");
+            return ok("{\"started\":true,\"missing\":[]}");
+        };
+        var outcome = turn().call("run_command", "{\"command\":\"id\"}");
+        assertThat(outcome.invoked()).isFalse();
+        assertThat(ops("ensure")).hasSize(1);
+        assertThat(ops("run")).isEmpty();
+    }
+
     @Test void timeSpentStartingTheContainerComesOffTheWait() { // review finding 8
         var now = new java.util.concurrent.atomic.AtomicReference<>(Instant.now());
         answer = r -> {

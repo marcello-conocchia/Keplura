@@ -85,7 +85,7 @@ final class WorkerService implements AutoCloseable {
         }
     }
 
-    private static void deleteTree(Path path) throws IOException {
+    static void deleteTree(Path path) throws IOException {
         if (Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             try (var entries = Files.list(path)) {
                 for (var entry : (Iterable<Path>) entries::iterator) deleteTree(entry);

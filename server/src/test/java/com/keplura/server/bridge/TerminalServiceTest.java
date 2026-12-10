@@ -261,6 +261,54 @@ class TerminalServiceTest {
         }
     }
 
+    @Test void theNetworkedProfileAddsExactlyInetAndInet6Sockets(@TempDir Path dir) throws Exception {
+        Path baseline = dir.resolve("baseline.json");
+        Files.writeString(baseline, "{\"defaultAction\":\"SCMP_ACT_ERRNO\",\"syscalls\":[{\"names\":[\"read\",\"socket\",\"io_uring_setup\"],\"action\":\"SCMP_ACT_ALLOW\"}]}");
+        java.util.function.Function<Boolean, List<Integer>> families = inet -> {
+            try {
+                var rules = BridgeWire.JSON.readTree(Files.readAllBytes(TerminalRuntime.writeProfile(baseline, dir, inet))).path("syscalls");
+                var out = new ArrayList<Integer>();
+                for (var rule : rules) {
+                    if (rule.path("names").toString().contains("io_uring")) out.add(-1);
+                    if (rule.path("names").size() == 1 && rule.path("names").get(0).asString().equals("socket")) {
+                        out.add(rule.path("args").get(0).path("value").asInt());
+                    } else if (rule.path("names").toString().contains("\"socket\"")) out.add(-2); // unconditional socket
+                }
+                return out;
+            } catch (IOException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        assertThat(families.apply(false)).containsExactly(1);        // AF_UNIX only
+        assertThat(families.apply(true)).containsExactly(1, 2, 10);  // plus AF_INET, AF_INET6; never io_uring or any family
+    }
+
+    @Test void aMissingRelayImageStopsTheServiceAtStartup(@TempDir Path dir) throws Exception {
+        var fixture = new Fixture() {
+            @Override public synchronized TerminalRuntime.Result podman(List<String> args, byte[] stdin, int maxOut, Duration timeout) {
+                if (args.getFirst().equals("image") && args.getLast().contains("@sha256:")) return new TerminalRuntime.Result(125, new byte[0]);
+                return super.podman(args, stdin, maxOut, timeout);
+            }
+        };
+        Path relayRoot = Files.createDirectory(dir.resolve("relay"),
+                java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
+        try (var relay = new EgressRelay(host -> List.of(), (target, timeout) -> { throw new IOException("x"); }, line -> { })) {
+            assertThatThrownBy(() -> service(dir, fixture, EGRESS, relayRoot, relay)).hasMessageContaining("relay image");
+        }
+    }
+
+    @Test void aLeftoverRelayDirectoryDoesNotBlockTheNextStart(@TempDir Path dir) throws Exception {
+        Path relayRoot = Files.createDirectory(dir.resolve("relay"),
+                java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
+        try (var relay = new EgressRelay(host -> List.of(), (target, timeout) -> { throw new IOException("x"); }, line -> { })) {
+            var service = service(dir, new Fixture(), EGRESS, relayRoot, relay);
+            Files.createDirectories(relayRoot.resolve(A).resolve("stale")); // removal failed after an earlier stop
+            assertThat(error(call(service, envMessage("ensure", A, 1, 1)))).isEmpty();
+            assertThat(relayRoot.resolve(A).resolve("relay.sock")).exists();
+            assertThat(relayRoot.resolve(A).resolve("stale")).doesNotExist();
+        }
+    }
+
     @Test void aFailedPodStartLeavesNoRelaySocket(@TempDir Path dir) throws Exception {
         var fixture = new Fixture() {
             @Override public synchronized TerminalRuntime.Result podman(List<String> args, byte[] stdin, int maxOut, Duration timeout) {
@@ -358,6 +406,38 @@ class TerminalServiceTest {
         assertThat(error(call(service, envMessage("ensure", B, 2, 2).put("issuedAt", now.get() - 500)))).isEmpty();
         now.addAndGet(1_000);
         assertThat(error(call(service, envMessage("ensure", A, 1, 1)))).isEmpty();
+    }
+
+    @Test void aSwitchOffDuringAContainerStartStopsThatContainer(@TempDir Path dir) throws Exception { // T15, review finding
+        var starting = new CountDownLatch(1);
+        var proceed = new CountDownLatch(1);
+        var fixture = new Fixture() {
+            @Override public TerminalRuntime.Result podman(List<String> args, byte[] stdin, int maxOut, Duration timeout) {
+                if (args.size() == 2 && args.get(0).equals("start") && args.get(1).startsWith("kt-")) {
+                    starting.countDown();
+                    try { proceed.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                }
+                return super.podman(args, stdin, maxOut, timeout);
+            }
+        };
+        var service = service(dir, fixture, "");
+        now.addAndGet(1_000);
+        var ensure = envMessage("ensure", A, 1, 1); // passes the cutoff check on arrival
+        var result = new java.util.concurrent.atomic.AtomicReference<JsonNode>();
+        var starter = Thread.ofVirtual().start(() -> {
+            try { result.set(call(service, ensure)); } catch (Exception e) { throw new IllegalStateException(e); }
+        });
+        starting.await();
+        now.addAndGet(1_000);
+        // The container is not in `running` yet: stopOrg cannot see it, but its cutoff stays.
+        assertThat(call(service, message("stopOrg").put("org", 1)).path("stopped").asInt()).isZero();
+        proceed.countDown();
+        starter.join();
+        assertThat(error(result.get())).isEqualTo("stale");
+        assertThat(fixture.calls).contains(List.of("rm", "--force", "--time=0", "--ignore", TerminalRuntime.name("fixture", A)));
+        // A command stamped after the stop finds no container and starts none.
+        assertThat(error(call(service, envMessage("run", A, 1, 1).put("command", "id")))).isNotEmpty();
+        assertThat(fixture.execs("run")).isZero();
     }
 
     @Test void uploadsAndExportsShareAFixedByteBudget(@TempDir Path dir) throws Exception { // review finding 4

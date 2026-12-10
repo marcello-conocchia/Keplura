@@ -302,9 +302,21 @@ public class TerminalToolAdapter implements ToolAdapter {
         return (int) Math.max(0, total - used.toSeconds() - BUDGET_MARGIN_SECONDS);
     }
 
+    /**
+     * The switch is checked again after the message got its issue time: a message stamped after the switch-off's
+     * commit sees it here; one stamped before is refused by the service's cutoff (T15).
+     */
     private ObjectNode envRequest(String op, TerminalEnvironments.Environment env) throws TerminalClient.TerminalException {
-        return client.envelope(op).put("env", env.envId()).put("generation", env.generation()).put("org", env.orgId())
+        var request = client.envelope(op).put("env", env.envId()).put("generation", env.generation()).put("org", env.orgId())
                 .put("person", env.userId());
+        Long revision;
+        try {
+            revision = enabledRevision(env.orgId());
+        } catch (RuntimeException e) {
+            throw new ToolNotStartedException(UNAVAILABLE);
+        }
+        if (revision == null) throw new ToolNotStartedException(OFF);
+        return request;
     }
 
     /**
