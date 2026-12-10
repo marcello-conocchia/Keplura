@@ -178,8 +178,17 @@ final class TerminalService implements AutoCloseable {
     void serve(DataInputStream in, DataOutputStream out) throws IOException {
         var frame = BridgeWire.read(in, MAX_REQUEST);
         if (frame.type() != BridgeWire.REQUEST) return;
+        int reserved = 0;
         try {
-            var reply = handle(BridgeWire.JSON.readTree(frame.bytes()), in);
+            JsonNode request = BridgeWire.JSON.readTree(frame.bytes());
+            // Review finding 4: uploads and exports hold up to two copies of a 10 MiB file; a fixed byte budget keeps
+            // the service's small heap from running out. Over budget, the call fails at once with "busy".
+            reserved = reservation(request.path("op").asString(""));
+            if (reserved > 0 && !transferBudget.tryAcquire(reserved)) {
+                reserved = 0;
+                throw new Refused("busy");
+            }
+            var reply = handle(request, in);
             BridgeWire.write(out, BridgeWire.OK, BridgeWire.JSON.writeValueAsBytes(reply.json()));
             if (reply.data() != null) BridgeWire.write(out, DATA, reply.data());
         } catch (Refused refused) {
@@ -192,7 +201,21 @@ final class TerminalService implements AutoCloseable {
             // Runtime or filesystem failure: a fixed answer, never details. A pending deletion stays pending.
             BridgeWire.write(out, BridgeWire.FAILED, BridgeWire.JSON.writeValueAsBytes(
                     BridgeWire.JSON.createObjectNode().put("error", "unavailable")));
+        } finally {
+            if (reserved > 0) transferBudget.release(reserved);
         }
+    }
+
+    /** Bytes the service may hold for uploads and exports at the same time. */
+    static final int TRANSFER_BUDGET_BYTES = 64 * 1024 * 1024;
+    final Semaphore transferBudget = new Semaphore(TRANSFER_BUDGET_BYTES);
+
+    private static int reservation(String op) {
+        return switch (op) {
+            case "upload" -> MAX_UPLOAD;
+            case "export" -> 2 * (MAX_EXPORT + 8192); // runtime output buffer plus the extracted copy
+            default -> 0;
+        };
     }
 
     record Reply(ObjectNode json, byte[] data) {
@@ -240,12 +263,12 @@ final class TerminalService implements AutoCloseable {
             throw new Refused("invalid-request");
         }
         return switch (op) {
-            case "ensure" -> ensure(envRequest(request), request);
-            case "run", "status", "list", "read", "write", "export" -> command(op, envRequest(request), request);
-            case "upload" -> upload(envRequest(request), request, in);
+            case "ensure" -> ensure(afterStop(envRequest(request), request), request);
+            case "run", "status", "list", "read", "write", "export" -> command(op, afterStop(envRequest(request), request), request);
+            case "upload" -> upload(afterStop(envRequest(request), request), request, in);
             case "deleteAttachment" -> deleteAttachment(env(request), positive(request, "attachmentId"));
             case "delete" -> delete(env(request));
-            case "stopOrg" -> stopOrg(positive(request, "org"));
+            case "stopOrg" -> stopOrg(positive(request, "org"), request.path("issuedAt").asLong());
             case "reconcile" -> reconcile(request.path("active"));
             case "health" -> health();
             default -> throw new Refused("invalid-request");
@@ -270,6 +293,19 @@ final class TerminalService implements AutoCloseable {
 
     record EnvRequest(String env, long generation, long org, long person) { }
 
+    /**
+     * Review finding 2 (T15): when the server switched the terminal off, its stopOrg message carries the time. Any
+     * environment message of that org issued earlier is late and refused, so it cannot restart a container.
+     * Entries older than the message window are pruned (such messages are refused by age anyway).
+     */
+    private final Map<Long, Long> orgStops = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private EnvRequest afterStop(EnvRequest r, JsonNode request) throws Refused {
+        Long stoppedAt = orgStops.get(r.org());
+        if (stoppedAt != null && request.path("issuedAt").asLong() < stoppedAt) throw new Refused("stale");
+        return r;
+    }
+
     private static String env(JsonNode request) throws Refused {
         String env = request.path("env").asString("");
         if (!request.path("env").isString() || !BridgeWire.session(env)) throw new Refused("invalid-request");
@@ -286,7 +322,7 @@ final class TerminalService implements AutoCloseable {
         return new EnvRequest(env(request), positive(request, "generation"), positive(request, "org"), positive(request, "person"));
     }
 
-    private ReentrantLock lock(String env) { return locks.computeIfAbsent(env, e -> new ReentrantLock()); }
+    ReentrantLock lock(String env) { return locks.computeIfAbsent(env, e -> new ReentrantLock()); }
 
     private boolean tombstoned(String env) {
         synchronized (this) { return state.environments.containsKey(env); }
@@ -376,9 +412,22 @@ final class TerminalService implements AutoCloseable {
         var own = running.values().stream().filter(x -> x.person == r.person() && x.org == r.org()).toList();
         if (own.size() >= config.maxActivePerPerson()) {
             var idle = own.stream().filter(x -> x.inflight.get() == 0)
-                    .min(java.util.Comparator.comparingLong(x -> x.lastUsed)).orElse(null);
-            if (idle == null) throw new Refused("person-active");
-            stop(idle.env);
+                    .sorted(java.util.Comparator.comparingLong(x -> x.lastUsed)).toList();
+            boolean freed = false;
+            for (var candidate : idle) {
+                // Only an environment nobody is starting, uploading to or tearing down; waiting here could deadlock.
+                var other = lock(candidate.env);
+                if (!other.tryLock()) continue;
+                try {
+                    if (running.get(candidate.env) != candidate || candidate.inflight.get() != 0) continue;
+                    stop(candidate.env);
+                    freed = true;
+                    break;
+                } finally {
+                    other.unlock();
+                }
+            }
+            if (!freed) throw new Refused("person-active");
         }
         if (running.values().stream().filter(x -> x.org == r.org()).count() >= config.maxActivePerOrg()) throw new Refused("org-active");
         if (running.size() >= config.maxActive()) throw new Refused("total-active");
@@ -692,7 +741,10 @@ final class TerminalService implements AutoCloseable {
         }
     }
 
-    private Reply stopOrg(long org) throws IOException {
+    private Reply stopOrg(long org, long issuedAt) throws IOException {
+        long now = clock.getAsLong();
+        orgStops.values().removeIf(at -> at < now - MAX_AGE_MILLIS - MAX_SKEW_MILLIS);
+        orgStops.merge(org, issuedAt, Math::max);
         int stopped = 0;
         for (var env : List.copyOf(running.values())) {
             if (env.org != org) continue;

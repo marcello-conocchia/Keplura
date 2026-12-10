@@ -204,6 +204,41 @@ class TerminalServiceTest {
         assertThat(error(call(service, envMessage("ensure", A, 1, 1).put("issuedAt", now.get() - 5 * 60_000 - 1)))).isEqualTo("stale");
     }
 
+    @Test void aLateMessageIssuedBeforeTheOrgWasSwitchedOffCannotStartAContainer(@TempDir Path dir) throws Exception { // T15
+        var fixture = new Fixture();
+        var service = service(dir, fixture, "");
+        now.addAndGet(1_000);
+        var late = envMessage("ensure", A, 1, 1);          // issued before the switch-off
+        now.addAndGet(1_000);
+        assertThat(error(call(service, message("stopOrg").put("org", 1)))).isEmpty();
+        long creates = fixture.count("create");
+        assertThat(error(call(service, late))).isEqualTo("stale");
+        assertThat(error(call(service, envMessage("run", A, 1, 1).put("command", "id").put("issuedAt", now.get() - 500)))).isEqualTo("stale");
+        assertThat(fixture.count("create")).isEqualTo(creates);
+        assertThat(fixture.execs("run")).isZero();
+        // Another org is not affected; a message issued after the stop (switched on again) passes.
+        assertThat(error(call(service, envMessage("ensure", B, 2, 2).put("issuedAt", now.get() - 500)))).isEmpty();
+        now.addAndGet(1_000);
+        assertThat(error(call(service, envMessage("ensure", A, 1, 1)))).isEmpty();
+    }
+
+    @Test void uploadsAndExportsShareAFixedByteBudget(@TempDir Path dir) throws Exception { // review finding 4
+        var fixture = new Fixture();
+        var service = service(dir, fixture, "");
+        call(service, envMessage("ensure", A, 1, 1));
+        service.transferBudget.acquire(service.transferBudget.availablePermits());
+        try {
+            assertThat(error(call(service, envMessage("export", A, 1, 1).put("path", "a.txt")))).isEqualTo("busy");
+            byte[] data = "x".getBytes(StandardCharsets.UTF_8);
+            assertThat(error(call(service, envMessage("upload", A, 1, 1).put("attachmentId", 1).put("name", "a.txt").put("size", 1), data)))
+                    .isEqualTo("busy");
+            assertThat(fixture.execs("export")).isZero();
+        } finally {
+            service.transferBudget.release(TerminalService.TRANSFER_BUDGET_BYTES);
+        }
+        assertThat(service.transferBudget.availablePermits()).isEqualTo(TerminalService.TRANSFER_BUDGET_BYTES);
+    }
+
     // ---- ownership and limits (T3, T8) ----
 
     @Test void anotherPersonOrOrgCannotUseAnEnvironment(@TempDir Path dir) throws Exception {
@@ -239,6 +274,28 @@ class TerminalServiceTest {
         assertThat(error(call(service, envMessage("ensure", B, 1, 1)))).isEmpty();
         var removed = fixture.calls.stream().filter(c -> c.getFirst().equals("rm")).map(List::getLast).toList();
         assertThat(removed).contains(TerminalRuntime.name("fixture", A)).doesNotContain(TerminalRuntime.name("fixture", C));
+    }
+
+    @Test void anIdleContainerIsOnlyStoppedUnderItsOwnLock(@TempDir Path dir) throws Exception { // review finding 9
+        var fixture = new Fixture();
+        var service = service(dir, fixture, ",\"maxActivePerOrg\":3,\"maxActive\":3");
+        call(service, envMessage("ensure", A, 1, 1));
+        var held = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var holder = Thread.ofVirtual().start(() -> {
+            service.lock(A).lock();
+            held.countDown();
+            try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            service.lock(A).unlock();
+        });
+        held.await();
+        // A is busy elsewhere (start, upload or teardown): it is not stopped behind that work's back.
+        assertThat(error(call(service, envMessage("ensure", B, 1, 1)))).isEqualTo("person-active");
+        assertThat(fixture.calls).noneMatch(c -> c.getFirst().equals("rm") && c.getLast().equals(TerminalRuntime.name("fixture", A)));
+        release.countDown();
+        holder.join();
+        assertThat(error(call(service, envMessage("ensure", B, 1, 1)))).isEmpty();
+        assertThat(fixture.calls).anyMatch(c -> c.getFirst().equals("rm") && c.getLast().equals(TerminalRuntime.name("fixture", A)));
     }
 
     @Test void poolIsFullAfterAllSlots(@TempDir Path dir) throws Exception {

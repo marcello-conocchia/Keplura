@@ -547,7 +547,11 @@ class TerminalToolTest {
         String old = jdbc.queryForObject("select env_id from terminal_environment where conversation_id=1", String.class);
         jdbc.update("update terminal_environment set last_used_at=? where conversation_id=1",
                 java.sql.Timestamp.from(Instant.now().minus(java.time.Duration.ofDays(8))));
+        requests.clear();
         new TerminalMaintenance(client, environments, Instant::now, 7).reconcile();
+        // The expired environment's delete job goes out before the reverse reconcile (re-review nit 3).
+        var order = requests.stream().map(r -> r.path("op").asString()).filter(o -> o.equals("delete") || o.equals("reconcile")).toList();
+        assertThat(order).containsExactly("delete", "reconcile");
         assertThat(jdbc.queryForObject("select state from terminal_environment where env_id=?", String.class, old)).isEqualTo("DELETING");
         assertThat(jdbc.queryForObject("select count(*) from terminal_deletion_job where env_id=? and kind='ENVIRONMENT'", Integer.class, old)).isEqualTo(1);
         assertThat(jdbc.queryForObject("select state from terminal_environment where conversation_id=2", String.class)).isEqualTo("ACTIVE");

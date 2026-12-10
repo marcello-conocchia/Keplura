@@ -52,7 +52,7 @@ record TerminalConfig(String instance, String imageId, Path slotsDir, int slots,
         int volumesOrg = number(root, "maxVolumesPerOrg", 4, 1, slots);
         int volumesPerson = number(root, "maxVolumesPerPerson", 2, 1, volumesOrg);
         int idle = number(root, "idleMinutes", 15, 1, MAX_IDLE_MINUTES);
-        int retention = number(root, "retentionDays", 7, 1, MAX_RETENTION_DAYS);
+        int retention = number(root, "retentionDays", MAX_RETENTION_DAYS, 1, MAX_RETENTION_DAYS); // backup; the server governs
         return new TerminalConfig(instance, imageId, Path.of(dir), slots, quota, inodes, active, activeOrg, activePerson,
                 volumesOrg, volumesPerson, idle, retention);
     }

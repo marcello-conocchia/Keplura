@@ -129,6 +129,9 @@ public class TerminalMaintenance {
         if (overdue > 0) log.warn("terminal deletion: {} job(s) open for more than an hour", overdue);
         environments.pruneFinished(now.minus(Duration.ofDays(1)));
         if (!client.enabled()) return;
+        // Expired and orphaned environments go through their own jobs (tombstone first); otherwise the service would
+        // see them as unknown, and a large batch would trip its mass-deletion guard.
+        runJobs();
         try {
             var request = client.envelope("reconcile");
             var active = request.putArray("active");
