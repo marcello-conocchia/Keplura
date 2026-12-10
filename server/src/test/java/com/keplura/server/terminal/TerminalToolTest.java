@@ -254,6 +254,33 @@ class TerminalToolTest {
         assertThat(sendCard.mayContainInternal()).isTrue();
     }
 
+    @Test void timeSpentStartingTheContainerComesOffTheWait() { // review finding 8
+        var now = new java.util.concurrent.atomic.AtomicReference<>(Instant.now());
+        answer = r -> {
+            if (r.path("op").asString().equals("ensure")) now.set(now.get().plusSeconds(100)); // slow start and uploads
+            return r.path("op").asString().equals("run")
+                    ? ok("{\"processId\":\"00112233aabbccdd\",\"status\":\"running\",\"exitCode\":null,\"output\":\"\"}")
+                    : ok("{\"started\":true,\"missing\":[]}");
+        };
+        var adapter = new TerminalToolAdapter(jdbc, client, environments, now::get);
+        var run = turn().offered().get("run_command");
+        turn().call("list_files", "{}");
+        var row = new com.keplura.server.tool.ToolCallStore(jdbc).listOwned(1, 1, 1).getFirst();
+        requests.clear();
+        // 120 s per question minus the 10 s margin; 100 s went into the start, so the wait gets 10 s.
+        adapter.invokeForCard(service.resolveContext(1L, 1L, 1L), run, M.readTree("{\"command\":\"sleep 600\",\"wait_seconds\":60}"), row);
+        assertThat(ops("run").getFirst().path("wait").asInt()).isLessThanOrEqualTo(10);
+        // With nothing left after the start, the command is not handed over at all.
+        answer = r -> {
+            if (r.path("op").asString().equals("ensure")) now.set(now.get().plusSeconds(200));
+            return ok("{\"started\":true,\"missing\":[]}");
+        };
+        requests.clear();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> adapter.invokeForCard(service.resolveContext(1L, 1L, 1L), run,
+                M.readTree("{\"command\":\"echo x\"}"), row)).isInstanceOf(ToolAdapter.ToolNotStartedException.class);
+        assertThat(ops("run")).isEmpty();
+    }
+
     @Test void longOutputKeepsStartAndEndWithANote() {
         String output = "ANFANG" + "x".repeat(100_000) + "ENDE";
         answer = r -> r.path("op").asString().equals("run")

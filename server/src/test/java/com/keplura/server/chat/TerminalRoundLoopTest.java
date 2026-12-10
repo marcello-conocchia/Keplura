@@ -44,8 +44,17 @@ class TerminalRoundLoopTest {
             return List.of(new ToolDefinition("terminal:1:run_command", kind(), "run_command", "run_command", 1L, "Terminal", "desc",
                     M.readTree("{\"type\":\"object\"}"), ToolRisk.READ, true, "fp", true));
         }
-        @Override public String invoke(ToolDefinition t, JsonNode args) { return "ok"; }
+        volatile long delayMillis;
+        final List<Object> channelsSeen = new CopyOnWriteArrayList<>();
+        @Override public String invoke(ToolDefinition t, JsonNode args) {
+            channelsSeen.add(java.util.Objects.requireNonNullElse(ClientChannel.current(), "none"));
+            if (delayMillis > 0) {
+                try { Thread.sleep(delayMillis); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            return "ok";
+        }
     }
+    private final Terminal terminal = new Terminal();
 
     @BeforeEach void setup() {
         var ds = new JdbcDataSource();
@@ -57,7 +66,7 @@ class TerminalRoundLoopTest {
         jdbc.update("insert into membership(org_id,user_id,role,created_at) values(1,1,'OWNER',current_timestamp)");
         jdbc.update("insert into chat_conversation(id,org_id,space_id,created_by,title,created_at,updated_at) values(1,1,1,1,'Chat',current_timestamp,current_timestamp)");
         jdbc.update("insert into chat_message(id,conversation_id,role,content,model,citations_json,status,created_at) values(1,1,'user','mach','','[]','complete',current_timestamp)");
-        execution = new ToolExecutionService(jdbc, List.of(new Terminal()), new ToolAuditLog(jdbc));
+        execution = new ToolExecutionService(jdbc, List.of(terminal), new ToolAuditLog(jdbc));
         gateway = mock(GatewayClient.class);
         when(gateway.completeJson(any(), anyString(), any(GatewayProperties.class))).thenAnswer(inv -> {
             JsonNode body = M.readTree((byte[]) inv.getArgument(0));
@@ -126,6 +135,24 @@ class TerminalRoundLoopTest {
         loop.keepAliveInterval = Duration.ofMillis(20);
         delayMillis = 150;
         ClientChannel.with(channel, () -> loop.run(1L, 1L, ctx, "mach", chat(), config));
+        assertThat(comments.get()).isGreaterThan(0);
+        assertThat(writers).containsOnly(request);
+    }
+
+    @Test void keepAliveAlsoRunsWhileATerminalCallWaits() { // review finding 8
+        Thread request = Thread.currentThread();
+        AtomicInteger comments = new AtomicInteger();
+        List<Thread> writers = new CopyOnWriteArrayList<>();
+        ClientChannel channel = new ClientChannel() {
+            @Override public boolean send(String event, String dataJson) { return true; }
+            @Override public String sessionHash() { return "s"; }
+            @Override public boolean keepAlive() { writers.add(Thread.currentThread()); comments.incrementAndGet(); return true; }
+        };
+        var loop = new ChatToolLoop(execution, gateway, new TerminalRoundSettings(0, 0));
+        loop.keepAliveInterval = Duration.ofMillis(20);
+        terminal.delayMillis = 150;
+        ClientChannel.with(channel, () -> loop.run(1L, 1L, ctx, "mach", chat(), config));
+        assertThat(terminal.channelsSeen).containsExactly("none"); // the tool's thread can never write to the answer
         assertThat(comments.get()).isGreaterThan(0);
         assertThat(writers).containsOnly(request);
     }

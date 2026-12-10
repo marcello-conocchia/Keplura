@@ -236,6 +236,7 @@ public class TerminalToolAdapter implements ToolAdapter {
         if (!SCHEMAS.containsKey(fn) || !KIND.equals(tool.adapter())) throw new ToolNotStartedException(UNAVAILABLE);
         int budget = remainingSeconds(card);
         if (budget <= 0) throw new ToolNotStartedException(BUDGET);
+        Instant begun = clock.get();
         TerminalEnvironments.Environment env = issue(ctx);
         boolean handedOver = false;
         try {
@@ -252,6 +253,9 @@ public class TerminalToolAdapter implements ToolAdapter {
                 env = issue(ctx);
                 ensure(env);
             }
+            // Start and uploads may have taken a while: the wait gets only what is left (review finding 8).
+            budget -= (int) Math.min(Integer.MAX_VALUE, Math.max(0, Duration.between(begun, clock.get()).toSeconds()));
+            if (budget <= 0 && (RUN.equals(fn) || STATUS.equals(fn))) throw new ToolNotStartedException(BUDGET);
             handedOver = RUN.equals(fn) || WRITE.equals(fn);
             Result result = switch (fn) {
                 case RUN -> run(env, args, budget);

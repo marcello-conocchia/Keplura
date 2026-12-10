@@ -210,7 +210,8 @@ final class ChatToolLoop {
                 ObjectNode planned = accepted.addObject().put("id", id).put("type", "function");
                 planned.putObject("function").put("name",turn.offers(name)?name:"unknown")
                         .put("arguments","{}");
-                var outcome = turn.call(name, args);
+                // TU-07e2 (review finding 8): a terminal call can wait for minutes; the stream stays alive meanwhile.
+                var outcome = isTerminal(turn, name) ? withKeepAlive(() -> turn.call(name, args)) : turn.call(name, args);
                 if(outcome.argumentCardId()!=null) planned.put("_keplura_arguments",outcome.argumentCardId());
                 if (outcome.invoked() && !used.contains(outcome.toolName())) used.add(outcome.toolName());
                 var resultMessage=dialogue.addObject().put("role", "tool").put("tool_call_id", id).put("content", outcome.text());
@@ -222,15 +223,21 @@ final class ChatToolLoop {
         return buffered(model, used, REFUSED);
     }
 
+    private static boolean isTerminal(ToolExecutionService.ToolTurn turn, String name) {
+        var tool = turn.offered().get(name);
+        return tool != null && com.keplura.server.terminal.TerminalToolAdapter.KIND.equals(tool.adapter());
+    }
+
     private static boolean offersTerminal(ToolExecutionService.ToolTurn turn) {
         return turn.offered().values().stream().anyMatch(t -> com.keplura.server.terminal.TerminalToolAdapter.KIND.equals(t.adapter()));
     }
 
     /**
-     * Waits for the buffered model call on a separate thread while this (request) thread, the only writer of the
-     * answer stream, sends an SSE comment every {@link #KEEP_ALIVE}. Without a bound stream it simply waits.
+     * Waits for a buffered model call or a terminal tool call on a separate thread while this (request) thread, the
+     * only writer of the answer stream, sends an SSE comment every {@link #KEEP_ALIVE}. Without a bound stream it
+     * simply waits. The other thread has no stream bound, so nothing it runs can write to the answer.
      */
-    private GatewayClient.BufferedUpstreamResponse withKeepAlive(java.util.function.Supplier<GatewayClient.BufferedUpstreamResponse> call) {
+    private <T> T withKeepAlive(java.util.function.Supplier<T> call) {
         var channel = com.keplura.server.tool.ClientChannel.current();
         if (channel == null) return call.get();
         var future = java.util.concurrent.CompletableFuture.supplyAsync(call, KEEP_ALIVE_EXECUTOR);
