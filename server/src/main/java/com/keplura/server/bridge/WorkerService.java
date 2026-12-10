@@ -79,7 +79,7 @@ final class WorkerService implements AutoCloseable {
         }
     }
 
-    private static void clearRelayRoot(Path root) throws IOException {
+    static void clearRelayRoot(Path root) throws IOException {
         try (var entries = Files.list(root)) {
             for (var entry : (Iterable<Path>) entries::iterator) deleteTree(entry);
         }
@@ -218,11 +218,20 @@ final class WorkerService implements AutoCloseable {
     }
 
     private RelaySession openRelay(Start start, WorkerConfig.Worker declared) throws IOException {
-        Path directory = relayRoot.resolve(start.session());
+        return openRelay(relayRoot, start.session(), start.server(), declared.egress(), relay);
+    }
+
+    /**
+     * Opens {@code root/<session>/relay.sock}; every connection on it is checked against {@code egress} under the
+     * log label {@code label}. Shared by MCP workers (TU-06f) and terminal environments (TU-07e2 T5).
+     */
+    static RelaySession openRelay(Path root, String sessionId, String label, java.util.Set<String> egress, EgressRelay relay)
+            throws IOException {
+        Path directory = root.resolve(sessionId);
         Files.createDirectory(directory, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx--x--x")));
         Files.setPosixFilePermissions(directory, PosixFilePermissions.fromString("rwx--x--x"));
         var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
-        var session = new EgressRelay.Session(start.server(), declared.egress());
+        var session = new EgressRelay.Session(label, egress);
         var opened = new RelaySession(directory, server, session);
         try {
             Path socket = directory.resolve("relay.sock");

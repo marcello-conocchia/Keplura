@@ -96,7 +96,7 @@ record WorkerConfig(String instance, String probeImage, int maxWorkers, int maxP
         return new WorkerConfig(instance, image(root.path("probeImage").asString("")), global, perServer, Map.copyOf(servers), relay);
     }
 
-    private static Set<String> egress(JsonNode node) {
+    static Set<String> egress(JsonNode node) {
         if (!node.has("egress")) return Set.of();
         var list = node.path("egress");
         if (!list.isArray() || list.isEmpty() || list.size() > MAX_EGRESS) throw new IllegalArgumentException("invalid egress");
@@ -114,7 +114,7 @@ record WorkerConfig(String instance, String probeImage, int maxWorkers, int maxP
         return Set.copyOf(targets);
     }
 
-    private static boolean program(String program) {
+    static boolean program(String program) {
         return program.matches("/[A-Za-z0-9_./-]{1,255}") && !program.contains("/../") && !program.endsWith("/..")
                 && !Set.of("sh", "bash", "dash", "ash", "zsh", "ksh", "fish", "busybox", "env")
                         .contains(program.substring(program.lastIndexOf('/') + 1));
@@ -126,7 +126,7 @@ record WorkerConfig(String instance, String probeImage, int maxWorkers, int maxP
         return value;
     }
 
-    private static String image(String value) {
+    static String image(String value) {
         if (!value.matches("[a-z0-9][a-z0-9.:/_-]{1,220}@sha256:[0-9a-f]{64}")) throw new IllegalArgumentException("image digest required");
         return value;
     }

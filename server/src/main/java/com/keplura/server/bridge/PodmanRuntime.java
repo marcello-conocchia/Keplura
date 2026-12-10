@@ -205,7 +205,7 @@ final class PodmanRuntime {
                 "-jar", "/app/keplura-server.jar", "--mcp-relay-forwarder");
     }
 
-    private static void awaitReady(Process process) throws IOException {
+    static void awaitReady(Process process) throws IOException {
         if (process == null) return; // test fixtures do not spawn processes
         var line = new FutureTask<>(() -> process.getInputStream().readNBytes(6));
         Thread.ofVirtual().start(line);
@@ -290,7 +290,7 @@ final class PodmanRuntime {
         return List.copyOf(args);
     }
 
-    private static Process process(List<String> args) throws IOException {
+    static Process process(List<String> args) throws IOException {
         var command = new ArrayList<>(List.of(EXECUTABLE, "--remote=false"));
         command.addAll(args);
         var builder = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD);

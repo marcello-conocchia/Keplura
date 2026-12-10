@@ -37,6 +37,8 @@ final class TerminalRuntime {
 
     interface Control {
         Result podman(List<String> args, byte[] stdin, int maxOut, Duration timeout) throws IOException;
+        /** A long-running {@code podman start --attach}; {@code null} in fixtures that spawn no processes. */
+        default Process attach(List<String> args) throws IOException { return null; }
         /** {@code stat -f} of a path: block size, total blocks, free blocks, total inodes, free inodes. */
         long[] statfs(Path path) throws IOException;
     }
@@ -57,6 +59,8 @@ final class TerminalRuntime {
                 return execute(command, stdin, maxOut, timeout);
             }
 
+            @Override public Process attach(List<String> args) throws IOException { return PodmanRuntime.process(args); }
+
             @Override public long[] statfs(Path path) throws IOException {
                 var r = execute(List.of("/usr/bin/stat", "-f", "-c", "%S %b %a %c %d", "--", path.toString()), new byte[0], 1024, CONTROL_TIMEOUT);
                 String[] parts = r.text().strip().split(" ");
@@ -73,6 +77,14 @@ final class TerminalRuntime {
      * (local tools such as multiprocessing). Every network family stays refused even on loopback (T2, T4).
      */
     static Path writeProfile(Path baseline, Path directory) throws IOException {
+        return writeProfile(baseline, directory, false);
+    }
+
+    /**
+     * With declared package sources (T5) AF_INET and AF_INET6 are allowed too: the pod's network namespace has nothing
+     * but loopback, where only the relay forwarder listens.
+     */
+    static Path writeProfile(Path baseline, Path directory, boolean inet) throws IOException {
         if (Files.size(baseline) > 262_144) throw new IOException("invalid seccomp baseline");
         var source = BridgeWire.JSON.readTree(Files.readAllBytes(baseline));
         if (!(source instanceof tools.jackson.databind.node.ObjectNode policy)
@@ -95,6 +107,14 @@ final class TerminalRuntime {
         unix.putArray("names").add("socket");
         unix.put("action", "SCMP_ACT_ALLOW");
         unix.putArray("args").addObject().put("index", 0).put("value", 1).put("op", "SCMP_CMP_EQ"); // AF_UNIX
+        if (inet) {
+            for (int family : new int[] { 2, 10 }) { // AF_INET, AF_INET6
+                var rule = rules.addObject();
+                rule.putArray("names").add("socket");
+                rule.put("action", "SCMP_ACT_ALLOW");
+                rule.putArray("args").addObject().put("index", 0).put("value", family).put("op", "SCMP_CMP_EQ");
+            }
+        }
         policy.set("syscalls", rules);
         Path path = Files.createTempFile(directory, "terminal-seccomp-", ".json",
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
@@ -170,6 +190,14 @@ final class TerminalRuntime {
 
     static String name(String instance, String env) { return "kt-" + instance + "-" + env; }
 
+    /** T5: pod and relay forwarder of a networked environment. They carry their own label, never the instance label. */
+    static String podName(String instance, String env) { return "ktp-" + instance + "-" + env; }
+
+    static String relayName(String instance, String env) { return "ktr-" + instance + "-" + env; }
+
+    static final String LABEL_POD = "com.keplura.terminal.pod";
+    static final String RELAY_TARGET = "/relay";
+
     List<String> running(String instance) throws IOException {
         String out = ok(List.of("ps", "--all", "--filter", "label=" + LABEL_INSTANCE + "=" + instance, "--format", "{{.Names}}"), 65_536).text().strip();
         if (out.isEmpty()) return List.of();
@@ -182,33 +210,108 @@ final class TerminalRuntime {
     }
 
     void reap(String instance) throws IOException {
+        String pods = ok(List.of("pod", "ps", "--filter", "label=" + LABEL_POD + "=" + instance, "--format", "{{.Name}}"), 65_536).text().strip();
+        if (!pods.isEmpty()) {
+            for (String pod : pods.split("\\R")) {
+                if (!pod.matches("ktp-[a-z][a-z0-9-]{0,39}-[a-f0-9]{32}")) throw new IOException("invalid runtime result");
+                removePod(pod);
+            }
+        }
         for (String name : running(instance)) remove(name);
     }
 
     void start(TerminalConfig config, String env, Path slot) throws IOException {
+        start(config, env, slot, null);
+    }
+
+    /**
+     * Without package sources: a standalone container with {@code network=none}. With them (T5) a pod whose network
+     * namespace has only loopback, shared by the terminal container and the fixed TU-06f forwarder; only the forwarder
+     * sees the environment's relay socket directory {@code relayDirectory}.
+     */
+    void start(TerminalConfig config, String env, Path slot, Path relayDirectory) throws IOException {
+        if (config.networked() != (relayDirectory != null)) throw new IOException("relay required");
         String name = name(config.instance(), env);
         var args = new ArrayList<>(List.of("create", "--name=" + name, "--label=" + LABEL_INSTANCE + "=" + config.instance(),
                 "--label=" + LABEL_ENV + "=" + env));
-        args.addAll(hardening());
-        if (profile != null) args.add("--security-opt=seccomp=" + profile);
-        args.add("--volume=" + slot.resolve("home") + ":" + HOME + ":rw,nosuid,nodev");
-        args.add("--volume=" + slot.resolve("uploads") + ":" + UPLOADS + ":ro,nosuid,nodev,noexec");
-        args.add(config.imageId());
-        ok(args, 4096);
+        String network = "none";
         try {
-            verifyContainer(config, name, slot);
+            if (config.networked()) {
+                String infra = createPod(config, env, relayDirectory);
+                network = "container:" + infra;
+                args.add("--pod=" + podName(config.instance(), env));
+                args.addAll(hardening(false));
+                for (String key : List.of("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")) {
+                    args.add("--env=" + key + "=http://127.0.0.1:" + RelayForwarder.PORT);
+                }
+                args.add("--env=NO_PROXY=");
+                args.add("--env=no_proxy=");
+            } else {
+                args.addAll(hardening());
+            }
+            if (profile != null) args.add("--security-opt=seccomp=" + profile);
+            args.add("--volume=" + slot.resolve("home") + ":" + HOME + ":rw,nosuid,nodev");
+            args.add("--volume=" + slot.resolve("uploads") + ":" + UPLOADS + ":ro,nosuid,nodev,noexec");
+            args.add(config.imageId());
+            ok(args, 4096);
+            verifyContainer(config, name, slot, network);
+            if (config.networked()) {
+                // The forwarder must listen before a command can try to connect.
+                PodmanRuntime.awaitReady(control.attach(List.of("start", "--attach", relayName(config.instance(), env))));
+            }
             ok(List.of("start", name), 4096);
         } catch (IOException | RuntimeException e) {
-            remove(name);
+            remove(config, env);
             throw e;
         }
     }
 
-    private void verifyContainer(TerminalConfig config, String name, Path slot) throws IOException {
+    /** Pod with a loopback-only network namespace and the relay forwarder; returns the infra container's ID. */
+    private String createPod(TerminalConfig config, String env, Path relayDirectory) throws IOException {
+        String pod = podName(config.instance(), env);
+        String label = "--label=" + LABEL_POD + "=" + config.instance();
+        ok(List.of("pod", "create", "--name=" + pod, "--network=none", "--share=net", label), 4096);
+        String infra = ok(List.of("pod", "inspect", "--format", "{{.InfraContainerID}}", pod), 1024).text().strip();
+        var shared = BridgeWire.JSON.readTree(ok(List.of("pod", "inspect", "--format", "{{json .SharedNamespaces}}", pod), 4096).text());
+        if (!infra.matches("[a-f0-9]{64}") || !shared.isArray() || shared.size() != 1 || !"net".equals(shared.get(0).asString(""))
+                || !"none".equals(ok(List.of("inspect", "--format", "{{.HostConfig.NetworkMode}}", infra), 1024).text().strip())) {
+            throw new IOException("unexpected terminal pod");
+        }
+        String forwarder = relayName(config.instance(), env);
+        var args = new ArrayList<>(List.of("create", "--name=" + forwarder, "--pod=" + pod, label));
+        args.addAll(forwarderHardening());
+        args.add("--mount=type=bind,source=" + relayDirectory + ",target=" + RELAY_TARGET + ",readonly=true");
+        args.add("--entrypoint=" + BridgeWire.JSON.writeValueAsString(PodmanRuntime.forwarderCommand(config.relay())));
+        args.add(config.relay().image());
+        ok(args, 4096);
+        var mounts = BridgeWire.JSON.readTree(ok(List.of("inspect", "--format", "{{json .Mounts}}", forwarder), 65_536).text());
+        long binds = 0;
+        for (var mount : mounts) {
+            String type = mount.path("Type").asString("");
+            if ("bind".equals(type)) {
+                binds++;
+                if (!RELAY_TARGET.equals(mount.path("Destination").asString("")) || mount.path("RW").asBoolean(true)
+                        || !relayDirectory.toString().equals(mount.path("Source").asString(""))) throw new IOException("unexpected relay mounts");
+            } else if (!"tmpfs".equals(type) || !"/work".equals(mount.path("Destination").asString(""))) {
+                throw new IOException("unexpected relay mounts");
+            }
+        }
+        if (binds != 1) throw new IOException("unexpected relay mounts");
+        return infra;
+    }
+
+    /** The stdio forwarder's hardening without its 60-second lifetime: it lives as long as the environment. */
+    static List<String> forwarderHardening() {
+        var args = new ArrayList<>(PodmanRuntime.podHardening(PodmanRuntime.FORWARDER_USER));
+        args.removeIf(arg -> arg.startsWith("--timeout="));
+        return List.copyOf(args);
+    }
+
+    private void verifyContainer(TerminalConfig config, String name, Path slot, String network) throws IOException {
         if (!config.imageId().equals(ok(List.of("inspect", "--format", "{{.Image}}", name), 1024).text().strip())) {
             throw new IOException("unexpected terminal image");
         }
-        if (!"none".equals(ok(List.of("inspect", "--format", "{{.HostConfig.NetworkMode}}", name), 1024).text().strip())) {
+        if (!network.equals(ok(List.of("inspect", "--format", "{{.HostConfig.NetworkMode}}", name), 1024).text().strip())) {
             throw new IOException("unexpected terminal network");
         }
         if (!USER.equals(ok(List.of("inspect", "--format", "{{.Config.User}}", name), 1024).text().strip())) {
@@ -229,8 +332,16 @@ final class TerminalRuntime {
     }
 
     static List<String> hardening() {
+        return hardening(true);
+    }
+
+    /** {@code standalone}: own {@code network=none}; otherwise the pod's loopback-only network (T5). */
+    static List<String> hardening(boolean standalone) {
         String memory = TerminalConfig.MEMORY_MIB + "m";
-        return List.of("--pull=never", "--network=none", "--no-hosts", "--image-volume=ignore", "--http-proxy=false",
+        var args = new ArrayList<String>();
+        args.add("--pull=never");
+        if (standalone) args.add("--network=none");
+        args.addAll(List.of("--no-hosts", "--image-volume=ignore", "--http-proxy=false",
                 "--init", "--pid=private", "--ipc=private", "--cgroupns=private", "--user=" + USER, "--cap-drop=ALL",
                 "--security-opt=no-new-privileges", "--read-only", "--read-only-tmpfs=false",
                 "--tmpfs=/tmp:rw,nodev,nosuid,size=" + TerminalConfig.TMP_MIB + "m,mode=1777",
@@ -238,7 +349,8 @@ final class TerminalRuntime {
                 "--workdir=" + HOME, "--unsetenv-all", "--env=PATH=" + HOME + "/.local/bin:/usr/local/bin:/usr/bin:/bin",
                 "--env=HOME=" + HOME, "--env=LANG=C.UTF-8", "--env=TMPDIR=/tmp", "--env=USER=user",
                 "--log-driver=none", "--pids-limit=" + TerminalConfig.PIDS, "--memory=" + memory, "--memory-swap=" + memory,
-                "--cpu-period=100000", "--cpu-quota=" + (TerminalConfig.CPUS * 100_000), "--stop-timeout=1");
+                "--cpu-period=100000", "--cpu-quota=" + (TerminalConfig.CPUS * 100_000), "--stop-timeout=1"));
+        return List.copyOf(args);
     }
 
     /** Runs a fixed program of the image. Only the request JSON (stdin) carries model or person input. */
@@ -256,6 +368,16 @@ final class TerminalRuntime {
 
     void remove(String name) throws IOException {
         ok(List.of("rm", "--force", "--time=0", "--ignore", name), 4096);
+    }
+
+    /** Removes the environment's container and, when networked, its pod with the forwarder. */
+    void remove(TerminalConfig config, String env) throws IOException {
+        remove(name(config.instance(), env));
+        if (config.networked()) removePod(podName(config.instance(), env));
+    }
+
+    private void removePod(String pod) throws IOException {
+        ok(List.of("pod", "rm", "--force", "--time=0", "--ignore", pod), 4096);
     }
 
     boolean exists(String name) throws IOException {

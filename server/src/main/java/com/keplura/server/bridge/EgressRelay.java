@@ -349,11 +349,11 @@ final class EgressRelay implements AutoCloseable {
         out.flush();
     }
 
-    private static List<InetAddress> resolveSystem(String host) throws IOException {
+    static List<InetAddress> resolveSystem(String host) throws IOException {
         return List.of(InetAddress.getAllByName(host));
     }
 
-    private static Socket connectDirect(InetSocketAddress target, int timeoutMillis) throws IOException {
+    static Socket connectDirect(InetSocketAddress target, int timeoutMillis) throws IOException {
         var socket = new Socket(Proxy.NO_PROXY); // never the worker service's own proxy settings
         try {
             socket.connect(target, timeoutMillis);

@@ -98,6 +98,10 @@ final class TerminalService implements AutoCloseable {
     private final TerminalConfig config;
     private final byte[] key;
     private final TerminalRuntime runtime;
+    /** T5: relay root (0700) and relay; only set when the declaration names package sources. */
+    private final Path relayRoot;
+    private final EgressRelay relay;
+    private final Map<String, WorkerService.RelaySession> relays = new ConcurrentHashMap<>();
     private final Path stateFile;
     private final LongSupplier clock;
     private final long startedAt;
@@ -115,9 +119,16 @@ final class TerminalService implements AutoCloseable {
     private long ticks;
 
     TerminalService(TerminalConfig config, byte[] key, TerminalRuntime runtime, Path stateFile, LongSupplier clock) {
+        this(config, key, runtime, stateFile, clock, null, null);
+    }
+
+    TerminalService(TerminalConfig config, byte[] key, TerminalRuntime runtime, Path stateFile, LongSupplier clock,
+                    Path relayRoot, EgressRelay relay) {
         this.config = config;
         this.key = key.clone();
         this.runtime = runtime;
+        this.relayRoot = relayRoot;
+        this.relay = relay;
         this.stateFile = stateFile;
         this.clock = clock;
         this.startedAt = clock.getAsLong();
@@ -127,6 +138,10 @@ final class TerminalService implements AutoCloseable {
 
     /** No listener or start before host, image, slots, quotas and state are proven and orphans are gone. */
     void prepare() throws IOException {
+        if (config.networked()) {
+            if (relayRoot == null || relay == null) throw new IOException("relay unavailable");
+            WorkerService.prepareRelayRoot(relayRoot);
+        }
         runtime.verifyHost(config);
         for (int i = 0; i < config.slots(); i++) runtime.verifySlot(config, config.slot(i));
         boolean known = TerminalState.exists(stateFile);
@@ -139,6 +154,7 @@ final class TerminalService implements AutoCloseable {
             }
         }
         runtime.reap(config.instance());
+        if (config.networked()) WorkerService.clearRelayRoot(relayRoot); // no forwarder of an earlier run is left
         for (var entry : List.copyOf(state.environments.entrySet())) {
             if (entry.getValue().confirmed() == 0) teardown(entry.getKey());
         }
@@ -373,7 +389,7 @@ final class TerminalService implements AutoCloseable {
                 keepOnly(r.env(), uploads, attachments);
                 synchronized (startLock) {
                     makeRoom(r);
-                    runtime.start(config, r.env(), config.slot(index));
+                    startContainer(r.env(), config.slot(index));
                     running.put(r.env(), new Running(r.env(), TerminalRuntime.name(config.instance(), r.env()), index, r.org(), r.person(), now));
                 }
                 started = true;
@@ -390,6 +406,28 @@ final class TerminalService implements AutoCloseable {
         } finally {
             lock.unlock();
         }
+    }
+
+    /** T5: a networked environment gets its own relay socket for as long as its container runs. */
+    private void startContainer(String env, Path slot) throws IOException {
+        if (!config.networked()) {
+            runtime.start(config, env, slot);
+            return;
+        }
+        closeRelay(env); // a socket left by a failed earlier start
+        var session = WorkerService.openRelay(relayRoot, env, "terminal", config.egress(), relay);
+        relays.put(env, session);
+        try {
+            runtime.start(config, env, slot, session.directory());
+        } catch (IOException | RuntimeException e) {
+            closeRelay(env);
+            throw e;
+        }
+    }
+
+    private void closeRelay(String env) {
+        var session = relays.remove(env);
+        if (session != null) session.close();
     }
 
     private int allocate(EnvRequest r) throws Refused, IOException {
@@ -685,7 +723,11 @@ final class TerminalService implements AutoCloseable {
                 state.save();
             }
         }
-        runtime.remove(current.name);
+        try {
+            runtime.remove(config, env);
+        } finally {
+            closeRelay(env);
+        }
     }
 
     private Reply deleteAttachment(String env, long attachment) throws IOException {
@@ -724,7 +766,8 @@ final class TerminalService implements AutoCloseable {
     /** Container gone, slot emptied and proven empty, slot freed, tombstone confirmed: in this order. */
     private void teardown(String env) throws IOException {
         stop(env);
-        runtime.remove(TerminalRuntime.name(config.instance(), env));
+        runtime.remove(config, env);
+        closeRelay(env);
         Integer index;
         synchronized (this) { index = state.slotOf(env); }
         if (index != null) {
@@ -867,6 +910,7 @@ final class TerminalService implements AutoCloseable {
     @Override public void close() {
         ready = false;
         timers.shutdownNow();
+        for (String env : List.copyOf(relays.keySet())) closeRelay(env);
     }
 
     // ---- process entry ----
@@ -878,14 +922,17 @@ final class TerminalService implements AutoCloseable {
         Path configFile = Path.of(env.getOrDefault("KEPLURA_TERMINAL_CONFIG_FILE", "/etc/keplura-terminal/terminal.json"));
         Path stateDir = Path.of(env.getOrDefault("KEPLURA_TERMINAL_STATE_DIR", "/var/lib/keplura-terminal/state"));
         Path baseline = Path.of(env.getOrDefault("KEPLURA_TERMINAL_SECCOMP_BASELINE", "/usr/share/containers/seccomp.json"));
+        Path relayRoot = Path.of(env.getOrDefault("KEPLURA_TERMINAL_RELAY_DIR", "/run/keplura-terminal-relay"));
         WorkerService.prepareRelayRoot(stateDir); // private directory of this account (0700, no symlink)
         try (var lock = FileChannel.open(socket.resolveSibling("terminal.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              var singleton = lock.tryLock()) {
             if (singleton == null) throw new IOException("terminal service already running");
-            Path profile = TerminalRuntime.writeProfile(baseline, socket.getParent());
-            try (var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
-                 var service = new TerminalService(TerminalConfig.read(configFile), BridgeWire.secret(keyFile),
-                         TerminalRuntime.system(profile), stateDir.resolve("state.json"), System::currentTimeMillis)) {
+            var config = TerminalConfig.read(configFile);
+            Path profile = TerminalRuntime.writeProfile(baseline, socket.getParent(), config.networked());
+            try (var relay = config.networked() ? new EgressRelay() : null;
+                 var server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+                 var service = new TerminalService(config, BridgeWire.secret(keyFile), TerminalRuntime.system(profile),
+                         stateDir.resolve("state.json"), System::currentTimeMillis, config.networked() ? relayRoot : null, relay)) {
                 service.prepare();
                 if (Files.exists(socket, LinkOption.NOFOLLOW_LINKS)) {
                     int mode = (int) Files.getAttribute(socket, "unix:mode", LinkOption.NOFOLLOW_LINKS);

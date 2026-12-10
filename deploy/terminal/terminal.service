@@ -8,6 +8,8 @@ Environment=KEPLURA_TERMINAL_SOCKET=/run/keplura-terminal/terminal.sock
 Environment=KEPLURA_TERMINAL_CONFIG_FILE=/etc/keplura-terminal/terminal.json
 Environment=KEPLURA_TERMINAL_KEY_FILE=/etc/keplura-terminal/terminal.key
 Environment=KEPLURA_TERMINAL_STATE_DIR=/var/lib/keplura-terminal/state
+# Only used when terminal.json declares package sources (T5); owner = service account, mode 0700.
+Environment=KEPLURA_TERMINAL_RELAY_DIR=/run/keplura-terminal-relay
 ExecStart=/usr/bin/java -Xmx256m -jar /opt/keplura/keplura-server.jar --terminal-service
 Restart=on-failure
 RestartSec=5

@@ -30,11 +30,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class TerminalServiceTest {
     private static final String KEY = "terminal-fixture-key-0123456789-0123456789";
     private static final String IMAGE = "f".repeat(64);
+    private static final String INFRA = "ab".repeat(32);
+    private static final String EGRESS = ",\"egress\":[{\"host\":\"pypi.org\",\"port\":443}],\"relay\":{\"image\":\"registry.example/keplura-server@sha256:"
+            + "1".repeat(64) + "\",\"program\":\"/opt/java/bin/java\"}";
     private static final String ROOTLESS = "{\"host\":{\"cgroupVersion\":\"v2\",\"security\":{\"rootless\":true}}}";
     private static final long QUOTA = 2L * 1024 * 1024 * 1024;
     private static final String A = "a".repeat(32), B = "b".repeat(32), C = "c".repeat(32), D = "d".repeat(32), E = "e".repeat(32);
 
-    static final class Fixture implements TerminalRuntime.Control {
+    static class Fixture implements TerminalRuntime.Control {
         final List<List<String>> calls = new ArrayList<>();
         final Map<String, Integer> execSessions = new HashMap<>();
         Function<List<String>, TerminalRuntime.Result> exec = args -> ok("{\"processId\":\"0123456789abcdef\",\"status\":\"finished\",\"exitCode\":0,\"output\":\"\"}");
@@ -53,20 +56,28 @@ class TerminalServiceTest {
             if (first.equals("unshare") && args.get(1).equals("stat")) return ok("1000:1000\n");
             if (first.equals("unshare") && args.contains("-delete")) return failWipe ? new TerminalRuntime.Result(1, new byte[0]) : ok("");
             if (first.equals("unshare") && args.contains("-quit")) return ok(slotsEmpty ? "" : args.get(2) + "/x\n");
+            if (first.equals("pod") && args.get(1).equals("inspect")) {
+                return ok(args.get(3).equals("{{.InfraContainerID}}") ? INFRA : "[\"net\"]");
+            }
             if (first.equals("inspect")) {
                 String format = args.get(2);
                 String name = args.get(3);
                 return switch (format) {
                     case "{{.Image}}" -> ok(IMAGE);
-                    case "{{.HostConfig.NetworkMode}}" -> ok("none");
+                    case "{{.HostConfig.NetworkMode}}" -> ok(name.startsWith("kt-") && podOf(name) ? "container:" + INFRA : "none");
                     case "{{.Config.User}}" -> ok("1000:1000");
-                    default -> ok(mounts(name));
+                    default -> ok(name.startsWith("ktr-") ? relayMounts(name) : mounts(name));
                 };
             }
             if (first.equals("container") && args.get(1).equals("inspect")) {
                 return ok("[" + String.join(",", java.util.Collections.nCopies(execSessions.getOrDefault(args.getLast(), 0), "\"x\"")) + "]");
             }
             return ok("");
+        }
+
+        @Override public synchronized Process attach(List<String> args) {
+            calls.add(List.copyOf(args));
+            return null; // no forwarder process in the fixture
         }
 
         String slotFor(String name) {
@@ -78,6 +89,24 @@ class TerminalServiceTest {
                 }
             }
             return "/nowhere";
+        }
+
+        boolean podOf(String name) {
+            return calls.stream().anyMatch(c -> c.getFirst().equals("create") && c.contains("--name=" + name)
+                    && c.stream().anyMatch(a -> a.startsWith("--pod=")));
+        }
+
+        String relayMounts(String name) {
+            for (var call : calls) {
+                if (call.getFirst().equals("create") && call.contains("--name=" + name)) {
+                    for (String arg : call) if (arg.startsWith("--mount=type=bind,source=")) {
+                        String source = arg.substring("--mount=type=bind,source=".length(), arg.indexOf(",target="));
+                        return "[{\"Type\":\"bind\",\"Source\":\"" + source + "\",\"Destination\":\"/relay\",\"RW\":false},"
+                                + "{\"Type\":\"tmpfs\",\"Destination\":\"/work\"}]";
+                    }
+                }
+            }
+            return "[]";
         }
 
         String mounts(String name) {
@@ -104,6 +133,10 @@ class TerminalServiceTest {
     }
 
     private TerminalService service(Path dir, Fixture fixture, String extra) throws IOException {
+        return service(dir, fixture, extra, null, null);
+    }
+
+    private TerminalService service(Path dir, Fixture fixture, String extra, Path relayRoot, EgressRelay relay) throws IOException {
         Path slots = Files.createDirectories(dir.resolve("slots"));
         for (int i = 0; i < 4; i++) {
             Files.createDirectories(slots.resolve(String.format("%02d", i)).resolve("home"));
@@ -111,7 +144,7 @@ class TerminalServiceTest {
         }
         Files.createDirectories(dir.resolve("state"));
         var service = new TerminalService(config(slots, extra), KEY.getBytes(StandardCharsets.US_ASCII),
-                new TerminalRuntime(fixture, null), dir.resolve("state/state.json"), now::get);
+                new TerminalRuntime(fixture, null), dir.resolve("state/state.json"), now::get, relayRoot, relay);
         service.prepare();
         return service;
     }
@@ -164,6 +197,111 @@ class TerminalServiceTest {
                 "--log-driver=none", "--unsetenv-all", IMAGE);
         assertThat(create.getLast()).isEqualTo(IMAGE); // no command or argument after the image
         assertThat(create).anyMatch(a -> a.matches("--volume=.*/slots/00/uploads:/home/user/uploads:ro,nosuid,nodev,noexec"));
+    }
+
+    // ---- package sources through the TU-06f relay (T5) ----
+
+    @Test void packageSourcesNeedTheRelayAndExactHostNames(@TempDir Path dir) {
+        String relay = EGRESS.substring(EGRESS.indexOf(",\"relay\""));
+        for (String bad : List.of(",\"egress\":[{\"host\":\"pypi.org\",\"port\":443}]", relay,
+                ",\"egress\":[{\"host\":\"10.0.0.1\",\"port\":443}]" + relay,
+                ",\"egress\":[{\"host\":\"localhost\",\"port\":443}]" + relay,
+                ",\"egress\":[{\"host\":\"pypi.org\",\"port\":443,\"path\":\"/\"}]" + relay,
+                ",\"egress\":[{\"host\":\"pypi.org\",\"port\":443}],\"relay\":{\"image\":\"keplura:latest\",\"program\":\"/opt/java/bin/java\"}",
+                ",\"egress\":[{\"host\":\"pypi.org\",\"port\":443}],\"relay\":{\"image\":\"r@sha256:" + "1".repeat(64) + "\",\"program\":\"/bin/sh\"}")) {
+            assertThatThrownBy(() -> config(dir, bad)).as(bad).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThat(config(dir, "").networked()).isFalse();
+        assertThat(config(dir, EGRESS).egress()).containsExactly("pypi.org:443");
+    }
+
+    @Test void withoutPackageSourcesThereIsNoPodAndNoRelay(@TempDir Path dir) throws Exception {
+        var fixture = new Fixture();
+        var service = service(dir, fixture, "");
+        call(service, envMessage("ensure", A, 1, 1));
+        assertThat(fixture.calls).noneMatch(c -> c.getFirst().equals("pod") && !c.get(1).equals("ps"));
+        assertThat(fixture.calls).noneMatch(c -> c.stream().anyMatch(a -> a.startsWith("--pod=") || a.contains("PROXY")));
+    }
+
+    @Test void packageSourcesRunAsAPodWhereOnlyTheForwarderSeesTheRelay(@TempDir Path dir) throws Exception {
+        var fixture = new Fixture();
+        Path relayRoot = Files.createDirectory(dir.resolve("relay"),
+                java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
+        var log = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        var dialed = new AtomicInteger();
+        try (var relay = new EgressRelay(host -> List.of(java.net.InetAddress.getByName("93.184.216.34")),
+                (target, timeout) -> { dialed.incrementAndGet(); throw new IOException("no network in tests"); }, log::add)) {
+            var service = service(dir, fixture, EGRESS, relayRoot, relay);
+            assertThat(error(call(service, envMessage("ensure", A, 1, 1)))).isEmpty();
+            String pod = TerminalRuntime.podName("fixture", A), forwarder = TerminalRuntime.relayName("fixture", A);
+            assertThat(fixture.calls).contains(List.of("pod", "create", "--name=" + pod, "--network=none", "--share=net",
+                    "--label=" + TerminalRuntime.LABEL_POD + "=fixture"));
+            var relayCreate = fixture.calls.stream().filter(c -> c.getFirst().equals("create") && c.contains("--name=" + forwarder)).findFirst().orElseThrow();
+            assertThat(relayCreate).contains("--pod=" + pod, "--mount=type=bind,source=" + relayRoot.resolve(A) + ",target=/relay,readonly=true",
+                    "--user=" + PodmanRuntime.FORWARDER_USER, "--cap-drop=ALL", "--read-only");
+            assertThat(relayCreate).noneMatch(a -> a.startsWith("--timeout=") || a.startsWith("--volume="));
+            var create = fixture.calls.stream().filter(c -> c.getFirst().equals("create") && c.contains("--name=" + TerminalRuntime.name("fixture", A))).findFirst().orElseThrow();
+            assertThat(create).contains("--pod=" + pod, "--env=HTTPS_PROXY=http://127.0.0.1:" + RelayForwarder.PORT, "--cap-drop=ALL", "--user=1000:1000");
+            assertThat(create).doesNotContain("--network=none").noneMatch(a -> a.contains("/relay") || a.contains(relayRoot.toString()));
+            // The forwarder starts (and is ready) before the terminal container.
+            int forwarderStart = fixture.calls.indexOf(List.of("start", "--attach", forwarder));
+            int terminalStart = fixture.calls.indexOf(List.of("start", TerminalRuntime.name("fixture", A)));
+            assertThat(forwarderStart).isNotNegative().isLessThan(terminalStart);
+
+            // The environment's relay socket checks targets exactly as for MCP workers (TU-06f, unchanged).
+            Path socket = relayRoot.resolve(A).resolve("relay.sock");
+            assertThat(connect(socket, "pypi.org:443")).startsWith("HTTP/1.1 200");
+            assertThat(connect(socket, "evil.example:443")).startsWith("HTTP/1.1 403");
+            assertThat(connect(socket, "pypi.org:80")).startsWith("HTTP/1.1 403");
+            assertThat(dialed.get()).isZero(); // nothing is dialed before a matching TLS hello
+            // Stopping the environment removes pod and forwarder and closes its relay socket.
+            assertThat(error(call(service, message("delete").put("env", A)))).isEmpty();
+            assertThat(fixture.calls).contains(List.of("pod", "rm", "--force", "--time=0", "--ignore", pod));
+            assertThat(relayRoot.resolve(A)).doesNotExist();
+        }
+    }
+
+    @Test void aFailedPodStartLeavesNoRelaySocket(@TempDir Path dir) throws Exception {
+        var fixture = new Fixture() {
+            @Override public synchronized TerminalRuntime.Result podman(List<String> args, byte[] stdin, int maxOut, Duration timeout) {
+                if (args.getFirst().equals("pod") && args.get(1).equals("inspect") && args.get(3).contains("SharedNamespaces")) {
+                    calls.add(List.copyOf(args));
+                    return ok("[\"net\",\"ipc\"]"); // the pod shares more than the network: refused
+                }
+                return super.podman(args, stdin, maxOut, timeout);
+            }
+        };
+        Path relayRoot = Files.createDirectory(dir.resolve("relay"),
+                java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
+        try (var relay = new EgressRelay(host -> List.of(), (target, timeout) -> { throw new IOException("x"); }, line -> { })) {
+            var service = service(dir, fixture, EGRESS, relayRoot, relay);
+            assertThat(error(call(service, envMessage("ensure", A, 1, 1)))).isNotEmpty();
+            assertThat(relayRoot.resolve(A)).doesNotExist();
+            assertThat(fixture.calls).noneMatch(c -> c.getFirst().equals("start"));
+            assertThat(fixture.calls).contains(List.of("pod", "rm", "--force", "--time=0", "--ignore", TerminalRuntime.podName("fixture", A)));
+        }
+    }
+
+    @Test void aServiceWithPackageSourcesRefusesToStartWithoutAPrivateRelayDirectory(@TempDir Path dir) throws Exception {
+        Path open = Files.createDirectory(dir.resolve("relay"));
+        Files.setPosixFilePermissions(open, java.nio.file.attribute.PosixFilePermissions.fromString("rwxr-xr-x"));
+        try (var relay = new EgressRelay(host -> List.of(), (target, timeout) -> { throw new IOException("x"); }, line -> { })) {
+            assertThatThrownBy(() -> service(dir, new Fixture(), EGRESS, open, relay)).hasMessageContaining("relay");
+            assertThatThrownBy(() -> service(dir, new Fixture(), EGRESS, null, null)).hasMessageContaining("relay");
+        }
+    }
+
+    private static String connect(Path socket, String target) throws IOException {
+        try (var channel = java.nio.channels.SocketChannel.open(java.net.StandardProtocolFamily.UNIX)) {
+            channel.connect(java.net.UnixDomainSocketAddress.of(socket));
+            var out = java.nio.channels.Channels.newOutputStream(channel);
+            out.write(("CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            var in = java.nio.channels.Channels.newInputStream(channel);
+            var line = new ByteArrayOutputStream();
+            for (int b; (b = in.read()) >= 0 && b != '\n'; ) line.write(b);
+            return line.toString(StandardCharsets.US_ASCII);
+        }
     }
 
     @Test void unknownFieldsOrMissingAuthenticationNeverReachTheRuntime(@TempDir Path dir) throws Exception {
