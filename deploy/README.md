@@ -530,8 +530,12 @@ Standardgrenzen je Umgebung: 1 CPU, 2 GiB RAM ohne Swap, 64 Prozesse, 256 MiB `/
 - Volume-Frist 7 Tage, höchstens 30. Die Frist läuft auf dem Server
   (`keplura.terminal.retention-days`, Standard 7): Er setzt unbenutzte Umgebungen auf
   `DELETING` und erzeugt einen dauerhaften Löschauftrag, eine Umgebungs-ID wird nie wieder
-  vergeben. `retentionDays` des Diensts ist nur die Absicherung und sollte mindestens so groß
-  sein wie der Serverwert.
+  vergeben. `retentionDays` des Diensts (Standard 30) ist nur die Absicherung und muss
+  mindestens so groß sein wie der Serverwert.
+- Uploads und Exporte teilen im Dienst ein festes Übertragungsbudget von 64 MiB. Ist es
+  belegt, lehnt der Dienst weitere Übertragungen mit „busy“ ab, statt Speicher nachzufordern.
+- Nach dem Ausschalten für eine Org startet keine Nachricht mehr einen Container, die vor dem
+  Ausschalten ausgestellt wurde.
 
 **Keplura-Server einschalten.** Das Werkzeug erscheint erst, wenn beides gilt:
 - Das Deployment setzt `keplura.terminal.enabled=true`, und der Server kann den Schlüssel unter
@@ -550,8 +554,9 @@ Deployment eigene Werte setzen:
 - `keplura.terminal.tool-round-timeout-seconds` (höchstens 300, `0` = Gateway-Wert).
 
 Die Modellzeit aller gepufferten Runden einer Anfrage ist auf 10 Minuten begrenzt. Größere
-Dateien erzeugt das Modell besser per `run_command`. Während einer Runde mit Terminal sendet
-der Server alle 15 s einen SSE-Kommentar (`: keep-alive`). Ein Reverse-Proxy vor Keplura
+Dateien erzeugt das Modell besser per `run_command`. Während einer Runde mit Terminal und
+während eines laufenden Terminal-Aufrufs sendet der Server alle 15 s einen SSE-Kommentar
+(`: keep-alive`). Ein Reverse-Proxy vor Keplura
 braucht für `/api/v1/orgs/*/chat/**` ein Lese-Timeout von mindestens 60 s.
 
 **Datenbankgröße je Chat.** Je Frage speichert Keplura höchstens 40 MiB Exportdateien des
