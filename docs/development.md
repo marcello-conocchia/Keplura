@@ -213,11 +213,14 @@ Restrisiken: [deploy/README.md](../deploy/README.md#open-terminal-terminal-diens
   Ohne setuid/setgid-Programme. Größe und Image-ID ergeben sich beim Bau; der Dienst startet nur
   die in `terminal.json` eingetragene ID.
 - **Standardgrenzen** je Umgebung: 1 CPU, 2 GiB RAM ohne Swap, 64 Prozesse, 2 GiB Volume,
-  kein Netz. Paketquellen (`network=none` aufgehoben nur für exakt deklarierte Hosts über das
-  Relay) sind noch nicht umgesetzt (T5).
+  kein Netz. Optional gibt `terminal.json` exakte Paketquellen frei (`egress` + `relay`, T5):
+  Die Umgebung läuft dann als Pod mit nur Loopback und dem unveränderten TU-06f-Weiterleiter;
+  ein Relay-Socket je laufender Umgebung unter `KEPLURA_TERMINAL_RELAY_DIR`.
 - **Server-Einstellungen:** `keplura.terminal.enabled`, `keplura.terminal.socket`,
   `keplura.terminal.key-file`, `keplura.terminal.retention-days`, `keplura.terminal.tool-round-max-tokens`,
   `keplura.terminal.tool-round-timeout-seconds`.
+- **Container-Abnahme T5:** `TerminalPackageSourceAcceptanceTest` (rootless Podman, Netz zur
+  Paketquelle, `KEPLURA_TEST_TERMINAL_RELAY_IMAGE`).
 - **Tests ohne Container:** `TerminalToolTest`, `TerminalDeletionInventoryTest`,
   `TerminalServiceTest`, `TerminalRoundLoopTest` und die Terminal-Fälle in
   `ChatApiIntegrationTest` laufen im normalen Build. `TerminalContainerAcceptanceTest` braucht

@@ -489,8 +489,8 @@ erreicht ihn nur über ein privates Unix-Socket mit eigenem Terminal-Schlüssel.
 Testplan stehen in [docs/tasks/TU-07e2-design.md](../docs/tasks/TU-07e2-design.md).
 
 **Stand:** Image, Dienst, Container-Abnahme, die Werkzeuge im Chat, der Org-Schalter, die
-dauerhaften Löschaufträge und die Anhänge in `uploads` sind vorhanden. Noch ausstehend sind
-Paketquellen über das Relay (T5) und die Oberfläche der Karten (TU-07e3). Ohne Paketquellen
+dauerhaften Löschaufträge, die Anhänge in `uploads` und optionale Paketquellen über das Relay
+sind vorhanden. Noch ausstehend ist die Oberfläche der Karten (TU-07e3). Ohne Paketquellen
 läuft jede Umgebung ohne Netz.
 
 Einrichtung auf dem Terminal-Host (Ubuntu 24.04, auch WSL2 mit systemd und cgroup v2):
@@ -537,6 +537,32 @@ Standardgrenzen je Umgebung: 1 CPU, 2 GiB RAM ohne Swap, 64 Prozesse, 256 MiB `/
 - Nach dem Ausschalten für eine Org startet keine Nachricht mehr einen Container, die vor dem
   Ausschalten ausgestellt wurde.
 
+**Paketquellen (optional, T5).** Standard ist kein Netz. Für `pip install --user` o. Ä. trägt das
+Deployment in `terminal.json` exakte Paketquellen und den Weiterleiter ein, mit denselben Regeln
+wie bei den stdio-Workern (Abschnitt „Netzfreigaben über das Relay“):
+
+```json
+"egress": [{"host": "pypi.org", "port": 443}, {"host": "files.pythonhosted.org", "port": 443}],
+"relay": {"image": "<Bridge-Image>@sha256:<Digest>", "program": "/opt/java/openjdk/bin/java"}
+```
+
+- Ohne `relay` oder mit `relay` ohne `egress` startet der Dienst nicht. Wildcards, IP-Adressen
+  und interne Namen sind nicht erlaubt, höchstens 16 Einträge. Die Admin-Oberfläche zeigt und
+  ändert die Freigaben nicht.
+- Relay-Verzeichnis `/run/keplura-terminal-relay` (`KEPLURA_TERMINAL_RELAY_DIR`) anlegen:
+  Eigentümer ist das Dienstkonto, Modus genau `0700`. Es wird nur in den Weiterleiter
+  eingebunden, nie in die Umgebung.
+- Jede Umgebung läuft dann als Pod, dessen Netz-Namensraum nur Loopback enthält. Darin laufen
+  die Umgebung und der Weiterleiter unter getrennten Benutzern. Die Umgebung erhält
+  `HTTPS_PROXY` und `HTTP_PROXY` auf `http://127.0.0.1:3128`. Das Relay im Dienst prüft Host,
+  Port, öffentliche Adresse und SNI, nur TLS ist erlaubt. Direkte Verbindungen und DNS aus der
+  Umgebung gibt es nicht.
+- Die Grenzen des Relays gelten je Containerstart (bis zum Leerlauf-Stopp): 8 gleichzeitige
+  Verbindungen und 32 MiB in beide Richtungen zusammen. Große Pakete passen nicht hinein;
+  solche Pakete gehören ins Image.
+- Abnahme auf dem Host: `TerminalPackageSourceAcceptanceTest` mit zusätzlich
+  `KEPLURA_TEST_TERMINAL_RELAY_IMAGE` (und ggf. `KEPLURA_TEST_TERMINAL_RELAY_PROGRAM`).
+
 **Keplura-Server einschalten.** Das Werkzeug erscheint erst, wenn beides gilt:
 - Das Deployment setzt `keplura.terminal.enabled=true`, und der Server kann den Schlüssel unter
   `keplura.terminal.key-file` lesen (Standard `/etc/keplura/terminal.key`). Das Socket liegt
@@ -573,8 +599,8 @@ Wissensdaten gelangen nie in die Umgebung.
 **Restrisiken (PO-Hinweis):**
 - Inhalte im Terminal gelten als intern. Ein späterer Aufruf eines externen Werkzeugs mit
   solchen Inhalten braucht die Offenlegungsbestätigung nach TU-04c.
-- Werden später Paketquellen freigegeben (T5, noch nicht umgesetzt), können Daten an diese
-  Dienste abfließen. Das gilt auch für Anhang- oder Wissensinhalte, die das Modell in Befehle
+- Sind Paketquellen freigegeben, können Daten an diese Dienste abfließen, z. B. als Paketname,
+  Upload in ein fremdes Konto oder über gemeinsame CDNs (Domain Fronting, wie bei TU-06f). Das gilt auch für Anhang- oder Wissensinhalte, die das Modell in Befehle
   schreibt. Die Offenlegungsbestätigung greift dort nicht, weil das Terminal als internes Ziel
   gilt. Paketquellen nur für vertrauenswürdige, exakt benannte Hosts freigeben.
 - Nach dem Löschen eines einzelnen Anhangs können bereits erzeugte Dateien seinen Inhalt bis zur

@@ -21,7 +21,9 @@ the first tagged release (planned `0.1.0`, see [docs/RELEASING.md](docs/RELEASIN
   organization or membership through durable deletion jobs. Chat attachments
   appear read-only under `/home/user/uploads`. `write_file` contents up to
   200 000 characters are stored apart from the card, exports up to 10 MiB per
-  file. Results count as internal content. The card UI follows in TU-07e3.
+  file. Results count as internal content. The deployment can allow exact
+  package sources (e.g. PyPI) through the TU-06f relay; without them there is
+  no network. The card UI follows in TU-07e3.
 
 - Client code interpreter (TU-07e1): with the new organization switch (off by
   default, owner only, audited) the model can run Python through the built-in
