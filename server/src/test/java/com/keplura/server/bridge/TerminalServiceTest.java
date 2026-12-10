@@ -402,6 +402,8 @@ class TerminalServiceTest {
         assertThat(error(call(service, envMessage("run", A, 1, 1).put("command", "id").put("issuedAt", now.get() - 500)))).isEqualTo("stale");
         assertThat(fixture.count("create")).isEqualTo(creates);
         assertThat(fixture.execs("run")).isZero();
+        // Same millisecond as the stop: refused too (re-review finding 1).
+        assertThat(error(call(service, envMessage("ensure", A, 1, 1)))).isEqualTo("stale");
         // Another org is not affected; a message issued after the stop (switched on again) passes.
         assertThat(error(call(service, envMessage("ensure", B, 2, 2).put("issuedAt", now.get() - 500)))).isEmpty();
         now.addAndGet(1_000);
@@ -429,11 +431,18 @@ class TerminalServiceTest {
         });
         starting.await();
         now.addAndGet(1_000);
-        // The container is not in `running` yet: stopOrg cannot see it, but its cutoff stays.
-        assertThat(call(service, message("stopOrg").put("org", 1)).path("stopped").asInt()).isZero();
+        // The container is not in `running` yet: stopOrg waits for the start instead of missing it.
+        var stop = new java.util.concurrent.atomic.AtomicReference<JsonNode>();
+        var stopper = Thread.ofVirtual().start(() -> {
+            try { stop.set(call(service, message("stopOrg").put("org", 1))); } catch (Exception e) { throw new IllegalStateException(e); }
+        });
+        stopper.join(Duration.ofMillis(300));
+        assertThat(stop.get()).isNull();
         proceed.countDown();
         starter.join();
-        assertThat(error(result.get())).isEqualTo("stale");
+        stopper.join();
+        // Either the start's re-check or stopOrg removed it; never both missed it.
+        assertThat(error(result.get()).equals("stale") || stop.get().path("stopped").asInt() == 1).isTrue();
         assertThat(fixture.calls).contains(List.of("rm", "--force", "--time=0", "--ignore", TerminalRuntime.name("fixture", A)));
         // A command stamped after the stop finds no container and starts none.
         assertThat(error(call(service, envMessage("run", A, 1, 1).put("command", "id")))).isNotEmpty();

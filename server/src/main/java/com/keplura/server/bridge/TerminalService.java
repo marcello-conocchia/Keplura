@@ -323,7 +323,8 @@ final class TerminalService implements AutoCloseable {
 
     private boolean stoppedSince(long org, JsonNode request) {
         Long stoppedAt = orgStops.get(org);
-        return stoppedAt != null && request.path("issuedAt").asLong() < stoppedAt;
+        // The stop's own issue time counts as stopped: a message stamped in the same millisecond is refused too.
+        return stoppedAt != null && request.path("issuedAt").asLong() <= stoppedAt;
     }
 
     private static String env(JsonNode request) throws Refused {
@@ -797,10 +798,16 @@ final class TerminalService implements AutoCloseable {
 
     private Reply stopOrg(long org, long issuedAt) throws IOException {
         long now = clock.getAsLong();
-        orgStops.values().removeIf(at -> at < now - MAX_AGE_MILLIS - MAX_SKEW_MILLIS);
-        orgStops.merge(org, issuedAt, Math::max);
+        List<Running> snapshot;
+        // Under startLock (as running.put in ensure): a start either finished before, and is in the snapshot, or sees
+        // the cutoff in its re-check afterwards. Only the snapshot is taken under it; env locks come after.
+        synchronized (startLock) {
+            orgStops.values().removeIf(at -> at < now - MAX_AGE_MILLIS - MAX_SKEW_MILLIS);
+            orgStops.merge(org, issuedAt, Math::max);
+            snapshot = List.copyOf(running.values());
+        }
         int stopped = 0;
-        for (var env : List.copyOf(running.values())) {
+        for (var env : snapshot) {
             if (env.org != org) continue;
             var lock = lock(env.env);
             lock.lock();

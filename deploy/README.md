@@ -543,7 +543,7 @@ Standardgrenzen je Umgebung: 1 CPU, 2 GiB RAM ohne Swap, 64 Prozesse, 256 MiB `/
   belegt, lehnt der Dienst weitere Übertragungen mit „busy“ ab, statt Speicher nachzufordern.
 - Nach dem Ausschalten für eine Org startet keine Nachricht mehr einen Container, die vor dem
   Ausschalten ausgestellt wurde. Ein Start, der beim Ausschalten gerade läuft, wird danach
-  sofort wieder gestoppt. Der Server prüft den Schalter vor jeder Nachricht an den Dienst erneut.
+  sofort wieder gestoppt. Der Server prüft den Schalter vor jeder Nachricht an eine Umgebung erneut.
 
 **Paketquellen (optional, T5).** Standard ist kein Netz. Für `pip install --user` o. Ä. trägt das
 Deployment in `terminal.json` exakte Paketquellen und den Weiterleiter ein, mit denselben Regeln

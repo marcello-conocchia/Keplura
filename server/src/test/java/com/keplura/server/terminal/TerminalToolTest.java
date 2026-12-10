@@ -254,6 +254,18 @@ class TerminalToolTest {
         assertThat(sendCard.mayContainInternal()).isTrue();
     }
 
+    @Test void issueTimesAreStrictlyIncreasingEvenWithAStuckOrSteppedBackClock() throws Exception { // re-review finding 1
+        var clock = new java.util.concurrent.atomic.AtomicLong(5_000);
+        var stamped = new TerminalClient(true, dir.resolve("terminal.key"), (b, d, t) -> { throw new AssertionError("no call"); }, clock::get);
+        long first = stamped.envelope("stopOrg").path("issuedAt").asLong();
+        long second = stamped.envelope("ensure").path("issuedAt").asLong(); // same millisecond
+        clock.set(4_000);                                                    // clock stepped back
+        long third = stamped.envelope("run").path("issuedAt").asLong();
+        assertThat(first).isEqualTo(5_000);
+        assertThat(second).isGreaterThan(first);
+        assertThat(third).isGreaterThan(second);
+    }
+
     @Test void aSwitchOffWhileTheCallRunsStopsItsNextMessage() { // T15, review finding
         answer = r -> {
             if (r.path("op").asString().equals("ensure")) jdbc.update("update org_tool_setting set terminal_enabled=false where org_id=1");

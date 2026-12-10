@@ -101,10 +101,18 @@ public class TerminalClient {
         return HexFormat.of().formatHex(bytes);
     }
 
-    /** Builds the common envelope. The key is read fresh, never cached in memory longer than one request. */
+    /** Last issue time handed out; issue times are strictly increasing, even within one millisecond or after a clock step back. */
+    private final java.util.concurrent.atomic.AtomicLong lastIssued = new java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE);
+
+    /**
+     * Builds the common envelope. The key is read fresh, never cached in memory longer than one request. T15: a message
+     * built after a stopOrg message always carries a later issue time than that stop's cutoff.
+     */
     ObjectNode envelope(String op) throws TerminalException {
         if (!enabled) throw new TerminalException("disabled");
-        return JSON.createObjectNode().put("key", key()).put("op", op).put("messageId", newId()).put("issuedAt", clock.getAsLong());
+        long now = clock.getAsLong();
+        long issuedAt = lastIssued.updateAndGet(last -> Math.max(now, last + 1));
+        return JSON.createObjectNode().put("key", key()).put("op", op).put("messageId", newId()).put("issuedAt", issuedAt);
     }
 
     public Reply call(ObjectNode request, byte[] data, Duration timeout) throws TerminalException {
